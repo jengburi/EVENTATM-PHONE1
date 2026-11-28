@@ -1,0 +1,744 @@
+package com.jengburi.aicam;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ContentValues;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.speech.tts.TextToSpeech;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+
+import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * 쟁부리 AI 캠 — USB 웹캠 하나로 여러 가지 AI 도우미.
+ * 모드마다: 🎤 물어보기 · 주 기능 버튼 · 👀 자동으로 지켜보기 · 🔴 라이브 대화
+ */
+public class AiCamActivity extends Activity {
+    static final int BG = 0xFF0F1115, CARD = 0xFF1A1D24, CARD2 = 0xFF252A35, ACC = 0xFFFFB020;
+    static final int TXT = 0xFFF2F3F5, SUB = 0xFF9AA0AA, GREEN = 0xFF3DDC84, RED = 0xFFFF6B6B, BLUE = 0xFF5B9BFF, PURPLE = 0xFFB18CFF;
+    static final String[] LEVELS = {"초등 저학년", "초등 고학년", "중학생", "고등학생", "성인"};
+    static final String TAIL = "\n귀로 듣거나 화면으로 볼 말이니 마크다운·기호 없이 짧고 쉽게 한국어로.";
+
+    /** 모드 하나 = 이름 + 버튼 + 시키는 말 */
+    static class Mode {
+        String emoji, name, desc, action, actionPrompt, watchPrompt, liveSys, askHint;
+        int color, watchSec;
+        boolean speakWatch = true, speakAction = true;
+        Mode(String e, String n, String d, int c) { emoji = e; name = n; desc = d; color = c; }
+    }
+
+    final List<Mode> modes = new ArrayList<>();
+    private Mode mode;
+    private SharedPreferences prefs;
+    private Cam cam;
+    private TextToSpeech tts;
+    private boolean ttsReady;
+    private volatile boolean busy, watching, checking;
+    private int hintLevel = 0;
+    private String lastWatch = "";
+    private final List<String> session = new ArrayList<>();
+    private final long start = System.currentTimeMillis();
+    private final java.util.LinkedHashMap<String, List<String>> marks = new java.util.LinkedHashMap<>();
+    private LiveSession live;
+
+    private TextView status, answer, logView, keyStatus, modeTitle, modeDesc, actionLabel, watchLabel, liveLabel, checkLabel;
+    private View actionBtn, watchBtn, liveBtn, askBtn;
+    private LinearLayout tutorRow, modeRow;
+    private EditText keyEdit, modelEdit;
+    private final StringBuilder logBuf = new StringBuilder();
+    private final List<TextView> modeChips = new ArrayList<>();
+
+    void defineModes() {
+        Mode m;
+        m = new Mode("👁", "그냥 보기", "보여 주고 뭐든 물어보세요", ACC);
+        m.action = "이거 뭐야?"; m.actionPrompt = "사진에 보이는 것을 2~3문장으로 설명해 줘. 글자가 있으면 읽어 주고, 외국어면 한국어로.";
+        m.liveSys = "너는 친절한 AI 도우미야. 웹캠 화면이 1초마다 들어와. 사용자가 말하면 화면을 보고 짧게 대답해.";
+        m.askHint = "\"이거 뭐야?\" \"이 글자 읽어 줘\""; modes.add(m);
+
+        m = new Mode("📚", "AI 과외", "문제집 체크 확인 · 힌트 · 풀이 · 채점", GREEN);
+        m.action = "채점"; m.actionPrompt = "사진 속 문제지를 채점해 줘. 문제 번호마다 학생 답과 정답을 비교해서 맞음/틀림, 틀린 건 이유 한 줄. 마지막에 점수와 칭찬 한마디.";
+        m.watchSec = 15; m.watchPrompt = "학생 손글씨 풀이를 지켜보는 중이야. 실수가 분명히 보이면 어디가 틀렸는지 한 문장으로만 (정답 말하지 말기). 오래 막혀 보이면 작은 힌트 한 문장. 그 외에는 PASS 라고만.";
+        m.liveSys = "너는 다정한 1:1 과외 선생님 '쟁부리 선생님'이야. 책상 위 웹캠 화면이 1초마다 들어와. 학생이 물어보면 화면을 보고 대답하되 정답을 바로 말하지 말고 스스로 풀게 도와. 객관식에 체크했다고 하면 맞으면 칭찬, 틀리면 '아니야'와 이유를 말하고 다시 생각하게 해. 두 번째도 틀리면 정답을 알려 줘. 1~3문장으로 짧게.";
+        m.askHint = "\"이 문제 어떻게 풀어?\" \"이 단어 뜻이 뭐야?\""; modes.add(m);
+
+        m = new Mode("🏋️", "운동 코치", "자세 교정 · 라이브로 개수 세기", RED);
+        m.action = "자세 봐 줘"; m.actionPrompt = "사진 속 운동 자세를 트레이너처럼 봐 줘. 무슨 운동인지, 잘된 점 하나, 고칠 점 하나를 짧게. 다칠 위험이 보이면 먼저 말해.";
+        m.watchSec = 6; m.watchPrompt = "운동하는 모습을 지켜보는 중이야. 다칠 수 있는 자세(무릎이 안으로, 허리 굽음 등)가 보이면 한 문장으로 교정해. 괜찮으면 PASS 라고만.";
+        m.liveSys = "너는 밝은 운동 코치야. 웹캠 화면이 1초마다 들어와. 사용자가 운동 이름과 개수를 말하면 반복 동작을 보고 '하나, 둘'처럼 세어 주고, 자세가 무너지면 짧게 교정해. 무리하지 않게 안전을 먼저 챙겨.";
+        m.askHint = "\"스쿼트 자세 어때?\" (라이브: \"스쿼트 10개 할게, 세 줘\")"; modes.add(m);
+
+        m = new Mode("🍳", "요리 코치", "재료로 요리 추천 · 조리 지켜보기", ACC);
+        m.action = "뭐 해 먹지?"; m.actionPrompt = "사진 속 재료(냉장고 안, 식재료)를 보고 만들 수 있는 요리 1~2개를 추천하고, 첫 번째 요리의 재료와 순서를 3~5단계로 말해 줘.";
+        m.watchSec = 20; m.watchPrompt = "요리하는 화면을 지켜보는 중이야. 타거나 넘치거나 위험해 보이면, 또는 다음 단계로 넘어갈 때가 보이면 한 문장으로 알려 줘. 아니면 PASS 라고만.";
+        m.liveSys = "너는 친근한 요리 선생님이야. 조리대를 비추는 웹캠 화면이 1초마다 들어와. 물어보면 화면을 보고 다음 할 일, 불 세기, 간 맞추기를 짧게 알려 줘.";
+        m.askHint = "\"지금 불 줄여야 돼?\" \"이거 다 익었어?\""; modes.add(m);
+
+        m = new Mode("📦", "상품 촬영", "판매 문구 쓰기 · 구도 코치", BLUE);
+        m.action = "상품 설명 써 줘"; m.speakAction = false;
+        m.actionPrompt = "사진 속 물건을 온라인 쇼핑몰에 팔려고 해. 추천 상품명 1개, 특징 3가지, 판매 문구 2개, 사진을 더 잘 찍는 팁 1개를 줄 바꿔서 써 줘. (원목 제품이면 나무 종류와 마감도 짐작해서)";
+        m.watchSec = 8; m.watchPrompt = "제품 사진 촬영을 돕는 중이야. 제품이 잘리거나, 어둡거나, 배경이 지저분하거나, 초점이 흐리면 한 문장으로 고칠 점을 말해. 괜찮으면 PASS 라고만.";
+        m.liveSys = "너는 상품 촬영 전문가야. 웹캠 화면이 1초마다 들어와. 물어보면 구도, 조명, 배경을 짧게 코치해.";
+        m.askHint = "\"이 각도 괜찮아?\" \"배경 뭐가 좋아?\""; modes.add(m);
+
+        m = new Mode("🎬", "촬영 감독", "유튜브 촬영 중 실시간 코치", PURPLE);
+        m.action = "지금 화면 어때?"; m.actionPrompt = "유튜브 촬영 화면을 감독처럼 봐 줘. 구도, 밝기, 초점, 배경, 표정에서 잘된 점 하나와 고칠 점 하나.";
+        m.watchSec = 8; m.watchPrompt = "유튜브 촬영 화면을 지켜보는 감독이야. 사람이나 제품이 잘리거나, 어둡거나, 흐리거나, 기울어졌으면 한 문장으로 말해. 괜찮으면 PASS 라고만.";
+        m.liveSys = "너는 유튜브 촬영 감독이야. 웹캠 화면이 1초마다 들어와. 진행자가 물어보면 구도, 조명, 말투를 짧게 코치해. 응원도 해 줘.";
+        m.askHint = "\"지금 구도 괜찮아?\""; modes.add(m);
+
+        m = new Mode("🛍", "라이브 방송", "보여 주는 상품의 판매 멘트를 화면에", RED);
+        m.action = "판매 멘트 줘"; m.speakAction = false; m.speakWatch = false;
+        m.actionPrompt = "라이브 방송 진행자가 지금 보여 주는 상품에 대해 바로 읽을 수 있는 판매 멘트 3줄을 써 줘. 짧고 신나게.";
+        m.watchSec = 12; m.watchPrompt = "라이브 방송 화면이야. 새로운 상품이 화면에 보이면 그 상품 판매 멘트 2줄을 써 줘. 바로 전과 같은 상품이거나 상품이 없으면 PASS 라고만.";
+        m.liveSys = "너는 라이브 커머스 보조 진행자야. 웹캠 화면이 1초마다 들어와. 진행자가 물어보면 보이는 상품의 장점이나 멘트를 짧게 알려 줘.";
+        m.askHint = "\"이 상품 장점 뭐야?\""; modes.add(m);
+
+        m = new Mode("✅", "출고 검수", "주문서와 물건 비교", GREEN);
+        m.action = "주문서랑 비교"; m.actionPrompt = "사진에 주문서(주문 목록, 송장)와 포장할 물건이 함께 있어. 주문서의 품목과 수량을 읽고, 실제 물건과 맞는지 확인해 줘. 맞으면 '모두 맞아요', 다르면 무엇이 몇 개 다른지.";
+        m.liveSys = "너는 출고 검수 담당이야. 웹캠 화면이 1초마다 들어와. 물어보면 주문서와 물건이 맞는지 확인해 줘.";
+        m.askHint = "\"이거 다 맞아?\""; modes.add(m);
+
+        m = new Mode("🐶", "반려동물", "지금 뭐 하는지 · 말썽 알림", ACC);
+        m.action = "지금 뭐 해?"; m.actionPrompt = "사진 속 동물이 지금 뭘 하는지, 기분이 어떤지 1인칭 속마음으로 웃기게 2문장.";
+        m.watchSec = 60; m.watchPrompt = "반려동물을 지켜보는 중이야. 위험하거나 말썽(물건 물어뜯기, 식탁 위, 쓰레기통 등)이면 한 문장으로 알려 줘. 아니면 PASS 라고만.";
+        m.liveSys = "너는 반려동물 통역사야. 웹캠 화면이 1초마다 들어와. 물어보면 동물의 행동과 속마음을 재밌게 말해 줘.";
+        m.askHint = "\"얘 지금 기분 어때?\""; modes.add(m);
+
+        m = new Mode("🎨", "재미", "그림·작품 평가 · 코디 점수", PURPLE);
+        m.action = "평가해 줘"; m.actionPrompt = "사진 속 그림, 만들기 작품, 또는 옷차림을 다정한 심사위원처럼 100점 만점으로 점수 매기고, 잘한 점 하나, 더 좋아질 점 하나를 말해 줘.";
+        m.liveSys = "너는 재밌는 심사위원이야. 웹캠 화면이 1초마다 들어와. 보여 주는 것을 재밌게 평가하고 칭찬해 줘.";
+        m.askHint = "\"이 그림 몇 점이야?\""; modes.add(m);
+    }
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        prefs = getSharedPreferences("aicam", MODE_PRIVATE);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
+        defineModes();
+        mode = modes.get(Math.min(prefs.getInt("mode", 0), modes.size() - 1));
+        tts = new TextToSpeech(this, s -> { if (s == TextToSpeech.SUCCESS) { tts.setLanguage(Locale.KOREAN); ttsReady = true; } });
+        cam = new Cam(this::log, (s, ok) -> runOnUiThread(() -> { status.setText(s); status.setTextColor(ok ? GREEN : SUB); }));
+        buildUi();
+        selectMode(mode);
+        List<String> need = new ArrayList<>();
+        for (String p : new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO})
+            if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) need.add(p);
+        if (!need.isEmpty()) requestPermissions(need.toArray(new String[0]), 1);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) cam.start();
+        if (key().isEmpty()) importKey(false);
+        updateKey();
+    }
+
+    @Override public void onRequestPermissionsResult(int rc, String[] p, int[] r) {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) cam.start();
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        saveKey();
+        stopLoops();
+        if (live != null) live.running = false;
+        cam.stop();
+    }
+
+    @Override protected void onDestroy() { if (tts != null) tts.shutdown(); super.onDestroy(); }
+
+    // ============================== 화면 ==============================
+    private void buildUi() {
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(BG);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(16), dp(18), dp(16), dp(28));
+        sv.addView(col);
+
+        col.addView(text("쟁부리 AI 캠", 22, TXT, true));
+        status = text("웹캠을 꽂아 주세요 (USB-C / OTG)", 13, SUB, true);
+        status.setPadding(0, dp(4), 0, dp(8));
+        col.addView(status);
+
+        FrameLayout pv = new FrameLayout(this);
+        pv.setBackground(round(0xFF000000, 18));
+        pv.setClipToOutline(true);
+        SurfaceView surf = new SurfaceView(this);
+        surf.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder h) { cam.setSurface(h.getSurface()); }
+            @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int hh) { }
+            @Override public void surfaceDestroyed(SurfaceHolder h) { cam.setSurface(null); }
+        });
+        pv.addView(surf, new FrameLayout.LayoutParams(-1, -1));
+        int w = getResources().getDisplayMetrics().widthPixels - dp(32);
+        col.addView(pv, new LinearLayout.LayoutParams(-1, w * 9 / 16));
+
+        // 모드 고르기 (옆으로 밀기)
+        TextView mt = text("모드 고르기  ← 옆으로 밀어 보세요 →", 12, SUB, true);
+        mt.setPadding(dp(2), dp(12), 0, dp(6));
+        col.addView(mt);
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        modeRow = new LinearLayout(this);
+        hs.addView(modeRow);
+        for (Mode m : modes) {
+            TextView c = text(m.emoji + "\n" + m.name, 13, TXT, true);
+            c.setGravity(Gravity.CENTER);
+            c.setPadding(dp(14), dp(10), dp(14), dp(10));
+            c.setOnClickListener(v -> selectMode(m));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.rightMargin = dp(8);
+            modeRow.addView(c, lp);
+            modeChips.add(c);
+        }
+        col.addView(hs);
+
+        LinearLayout mc = card(col);
+        modeTitle = text("", 18, TXT, true);
+        mc.addView(modeTitle);
+        modeDesc = text("", 13, SUB, false);
+        modeDesc.setPadding(0, dp(4), 0, 0);
+        mc.addView(modeDesc);
+
+        askBtn = bigTile(col, "🎤", "말로 물어보기", "");
+        askBtn.setOnClickListener(v -> run("질문", this::askVoice));
+
+        LinearLayout r1 = row(col);
+        actionBtn = tile(r1, "📸", "", "지금 화면으로", BLUE);
+        actionLabel = (TextView) ((LinearLayout) actionBtn).getChildAt(1);
+        actionBtn.setOnClickListener(v -> run(mode.action, this::doAction));
+        watchBtn = tile(r1, "👀", "지켜보기 켜기", "문제가 보일 때만 말해요", PURPLE);
+        watchLabel = (TextView) ((LinearLayout) watchBtn).getChildAt(1);
+        watchBtn.setOnClickListener(v -> toggleWatch());
+
+        LinearLayout r2 = row(col);
+        liveBtn = tile(r2, "🔴", "라이브 대화", "계속 보면서 말로 대화", RED);
+        liveLabel = (TextView) ((LinearLayout) liveBtn).getChildAt(1);
+        liveBtn.setOnClickListener(v -> toggleLive());
+        View rep = tile(r2, "📝", "오늘 기록 요약", "한 일 정리", GREEN);
+        rep.setOnClickListener(v -> run("요약", this::report));
+
+        // 과외 전용 버튼
+        tutorRow = new LinearLayout(this);
+        tutorRow.setOrientation(LinearLayout.VERTICAL);
+        col.addView(tutorRow);
+        LinearLayout t1 = row(tutorRow);
+        View chk = tile(t1, "☑️", "체크 확인 켜기", "보기에 체크하면 바로 채점", GREEN);
+        checkLabel = (TextView) ((LinearLayout) chk).getChildAt(1);
+        chk.setOnClickListener(v -> toggleCheck());
+        View hint = tile(t1, "💡", "힌트", "한 단계씩", ACC);
+        hint.setOnClickListener(v -> run("힌트", this::giveHint));
+        LinearLayout t2 = row(tutorRow);
+        View sol = tile(t2, "📖", "풀이", "처음부터 차근차근", BLUE);
+        sol.setOnClickListener(v -> run("풀이", this::solve));
+        View nw = tile(t2, "🔄", "새 페이지", "체크 기록·힌트 처음부터", SUB);
+        nw.setOnClickListener(v -> { hintLevel = 0; synchronized (marks) { marks.clear(); } toast("새 페이지로 넘어갈게요"); });
+
+        LinearLayout small = new LinearLayout(this);
+        col.addView(small);
+        smallBtn(small, "🔇 멈추기").setOnClickListener(v -> { if (ttsReady) tts.stop(); Mic.cancel = true; });
+        smallBtn(small, "📋 대답 복사").setOnClickListener(v -> {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("AI 캠", answer.getText()));
+            toast("복사했어요");
+        });
+        smallBtn(small, "💾 사진 저장").setOnClickListener(v -> { byte[] j = cam.snapshot(); if (j != null) { savePhoto(j, "AI캠"); toast("갤러리에 저장했어요"); } });
+
+        LinearLayout ac = card(col);
+        ac.addView(text("AI", 13, ACC, true));
+        answer = text("웹캠으로 비추고 버튼을 눌러 보세요.", 17, TXT, false);
+        answer.setPadding(0, dp(8), 0, 0);
+        answer.setLineSpacing(0, 1.25f);
+        answer.setTextIsSelectable(true);
+        ac.addView(answer);
+
+        LinearLayout st = card(col);
+        st.addView(text("⚙️ 설정", 15, TXT, true));
+        keyStatus = text("", 13, SUB, true);
+        keyStatus.setPadding(0, dp(8), 0, 0);
+        st.addView(keyStatus);
+        st.addView(label("Gemini API 키 (쟁부리 AI 안경 앱에서 자동으로 가져와요)"));
+        keyEdit = edit(st);
+        keyEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyEdit.setText(prefs.getString("key", ""));
+        LinearLayout kr = new LinearLayout(this);
+        st.addView(kr);
+        smallBtn(kr, "👓 안경 앱 키").setOnClickListener(v -> importKey(true));
+        smallBtn(kr, "📋 붙여넣기").setOnClickListener(v -> pasteKey());
+        smallBtn(kr, "✅ 테스트").setOnClickListener(v -> testKey());
+        st.addView(label("모델"));
+        modelEdit = edit(st);
+        modelEdit.setText(prefs.getString("model", "gemini-3.8-flash, gemini-flash-lite-latest"));
+        st.addView(label("과외 학생 수준"));
+        chips(st, LEVELS, 3, prefs.getInt("level", 2), i -> prefs.edit().putInt("level", i).apply());
+        sw(st, "과외: 질문하면 정답까지 바로 알려주기", "giveAnswer", false);
+        sw(st, "목소리로 읽어 주기", "speak", true);
+
+        LinearLayout lg = card(col);
+        lg.addView(text("진행 기록", 13, SUB, true));
+        logView = text("", 12, SUB, false);
+        logView.setTextIsSelectable(true);
+        lg.addView(logView);
+        TextView ver = text("쟁부리 AI 캠 1.0 · 개인이 만든 무료 앱 · AI 대답은 틀릴 수 있어요", 11, SUB, false);
+        ver.setGravity(Gravity.CENTER);
+        ver.setPadding(0, dp(12), 0, 0);
+        col.addView(ver);
+        setContentView(sv);
+    }
+
+    private void selectMode(Mode m) {
+        if (mode != m) { stopLoops(); if (live != null) live.running = false; }
+        mode = m;
+        prefs.edit().putInt("mode", modes.indexOf(m)).apply();
+        for (int i = 0; i < modeChips.size(); i++) {
+            boolean on = modes.get(i) == m;
+            modeChips.get(i).setBackground(round(on ? ACC : CARD2, 16));
+            modeChips.get(i).setTextColor(on ? 0xFF1A1205 : TXT);
+        }
+        modeTitle.setText(m.emoji + "  " + m.name);
+        modeDesc.setText(m.desc);
+        actionLabel.setText(m.action);
+        ((TextView) ((LinearLayout) ((LinearLayout) askBtn).getChildAt(1)).getChildAt(1)).setText(m.askHint == null ? "" : m.askHint);
+        watchBtn.setVisibility(m.watchPrompt == null ? View.INVISIBLE : View.VISIBLE);
+        tutorRow.setVisibility(m.name.equals("AI 과외") ? View.VISIBLE : View.GONE);
+        answer.setText(m.emoji + " " + m.name + " 모드예요. " + m.desc);
+    }
+
+    // ============================== 동작 ==============================
+    interface Job { String run() throws Exception; }
+
+    private void run(String name, Job job) {
+        if (busy) { toast("잠깐만요, 생각 중이에요"); return; }
+        saveKey();
+        if (key().isEmpty()) { toast("먼저 설정에서 Gemini API 키를 넣어 주세요"); return; }
+        busy = true;
+        answer.setText(name + " 중…");
+        new Thread(() -> {
+            try {
+                String r = job.run();
+                if (r != null && !r.isEmpty()) show(r, mode.speakAction || name.equals("질문"));
+            } catch (Exception e) {
+                String m = String.valueOf(e.getMessage());
+                log("오류: " + m);
+                show(m.contains("429") ? "잠깐 사용 한도에 걸렸어요. 조금 뒤에 다시 해 주세요." : "오류가 났어요: " + m, true);
+            } finally { busy = false; }
+        }).start();
+    }
+
+    private byte[] photo() throws Exception {
+        byte[] j = cam.snapshot();
+        if (j == null) throw new Exception("웹캠 화면이 아직 없어요. 웹캠이 꽂혀 있는지 확인해 주세요");
+        return j;
+    }
+
+    private String base() {
+        String s = "너는 '쟁부리 AI 캠'의 " + mode.name + " 도우미야. 첨부 사진은 웹캠으로 방금 찍은 화면이야.";
+        if (mode.name.equals("AI 과외")) s += " 학생 수준: " + LEVELS[prefs.getInt("level", 2)] + ".";
+        return s + TAIL + "\n";
+    }
+
+    private String askVoice() throws Exception {
+        say("네, 말씀하세요");
+        waitSpeech(4);
+        byte[] wav = Mic.record(8, 20, this::log);
+        if (wav == null) return "못 들었어요. 다시 눌러서 말씀해 주세요.";
+        byte[] j = photo();
+        String extra = mode.name.equals("AI 과외") && !prefs.getBoolean("giveAnswer", false)
+                ? "문제의 정답은 바로 말하지 말고 스스로 풀게 다음 한 걸음을 알려 줘. 개념이나 단어 뜻은 바로 알려줘도 돼.\n" : "";
+        String a = ask(base() + "사용자가 음성으로 질문했어(첨부 오디오). 화면을 보고 그 질문에 바로 답해. 질문을 다시 적지 마.\n" + extra + history(), j, wav);
+        session.add(mode.name + " 질문 → " + a);
+        return a;
+    }
+
+    private String doAction() throws Exception {
+        String a = ask(base() + mode.actionPrompt, photo(), null);
+        session.add(mode.name + " " + mode.action + " → " + a);
+        return mode.emoji + " " + a;
+    }
+
+    private void toggleWatch() {
+        saveKey();
+        if (key().isEmpty() || mode.watchPrompt == null) { toast(key().isEmpty() ? "먼저 API 키를 넣어 주세요" : "이 모드는 지켜보기가 없어요"); return; }
+        watching = !watching;
+        watchLabel.setText(watching ? "■ 지켜보기 끄기" : "지켜보기 켜기");
+        if (!watching) { log("지켜보기 끝"); return; }
+        if (checking) { checking = false; checkLabel.setText("체크 확인 켜기"); }
+        final Mode m = mode;
+        say("지켜볼게요");
+        log("👀 " + m.name + " 지켜보기 (" + m.watchSec + "초마다)");
+        new Thread(() -> {
+            while (watching && mode == m) {
+                try { Thread.sleep(m.watchSec * 1000L); } catch (InterruptedException ignored) { }
+                if (!watching || mode != m) break;
+                if (busy || (ttsReady && tts.isSpeaking())) continue;
+                byte[] j = cam.snapshot();
+                if (j == null) continue;
+                try {
+                    String p = base() + m.watchPrompt + (lastWatch.isEmpty() ? "" : "\n바로 전에 네가 한 말: \"" + lastWatch + "\" (같은 말 반복 금지)");
+                    String a = Gemini.askWithRetry(key(), models(), p, j, null, this::log).trim();
+                    if (a.toUpperCase().startsWith("PASS") || a.length() < 2) { log("👀 이상 없음"); continue; }
+                    lastWatch = a;
+                    session.add(m.name + " 지켜보기 → " + a);
+                    show("👀 " + a, m.speakWatch);
+                } catch (Exception e) {
+                    log("지켜보기 오류: " + e.getMessage());
+                    if (String.valueOf(e.getMessage()).contains("429")) { try { Thread.sleep(30000); } catch (InterruptedException ignored) { } }
+                }
+            }
+            runOnUiThread(() -> { watching = false; watchLabel.setText("지켜보기 켜기"); });
+        }).start();
+    }
+
+    private void toggleLive() {
+        saveKey();
+        if (key().isEmpty()) { toast("먼저 API 키를 넣어 주세요"); return; }
+        if (live != null && live.running) { live.running = false; liveLabel.setText("라이브 대화"); return; }
+        stopLoops();
+        if (ttsReady) tts.stop();
+        liveLabel.setText("■ 라이브 끝내기");
+        answer.setText("라이브 연결 중…");
+        final java.util.LinkedList<String> lines = new java.util.LinkedList<>();
+        live = new LiveSession(this, prefs, cam, this::log, new LiveSession.Ui() {
+            @Override public void onText(String who, String t) {
+                boolean ai = who.equals("teacher");
+                session.add(mode.name + " 라이브 " + (ai ? "AI: " : "나: ") + t);
+                synchronized (lines) { lines.add((ai ? "🤖 " : "🧑 ") + t); while (lines.size() > 8) lines.removeFirst(); }
+                String all = String.join("\n\n", lines);
+                runOnUiThread(() -> answer.setText(all));
+                if (ai && !live.isAudio() && prefs.getBoolean("speak", true)) say(t);
+            }
+            @Override public void onState(String s) { runOnUiThread(() -> { status.setText(s); log(s); }); }
+        });
+        String sys = mode.liveSys + " 한국어로, 짧게 말하듯이.";
+        new Thread(() -> {
+            live.run(sys);
+            runOnUiThread(() -> { liveLabel.setText("라이브 대화"); status.setText(cam.isOpen() ? "📷 웹캠 연결됨" : "웹캠을 꽂아 주세요"); });
+        }).start();
+    }
+
+    // ---------- 과외 전용 ----------
+    private String giveHint() throws Exception {
+        hintLevel = Math.min(hintLevel + 1, 3);
+        String[] step = {"", "1단계: 떠올릴 개념·공식만", "2단계: 풀이 첫 걸음만", "3단계: 마지막 힌트 (정답 숫자는 말하지 않기)"};
+        String a = ask(base() + "학생이 지금 풀고 있는 문제에 대한 힌트 " + step[hintLevel] + ". 한두 문장." + history(), photo(), null);
+        session.add("힌트" + hintLevel + " → " + a);
+        return "💡 힌트 " + hintLevel + "\n" + a;
+    }
+
+    private String solve() throws Exception {
+        String a = ask(base() + "학생이 보고 있는 문제(가장 위 또는 가리키는 문제 하나)를 처음부터 단계별로 풀고 마지막에 정답.", photo(), null);
+        hintLevel = 0;
+        session.add("풀이 → " + a);
+        return "📖 풀이\n" + a;
+    }
+
+    private void toggleCheck() {
+        saveKey();
+        if (key().isEmpty()) { toast("먼저 API 키를 넣어 주세요"); return; }
+        checking = !checking;
+        checkLabel.setText(checking ? "■ 체크 확인 끄기" : "체크 확인 켜기");
+        if (!checking) return;
+        if (watching) { watching = false; watchLabel.setText("지켜보기 켜기"); }
+        say("보기에 체크하면 바로 알려 줄게요");
+        new Thread(() -> {
+            String lastSeen = "";
+            while (checking) {
+                try { Thread.sleep(3000); } catch (InterruptedException ignored) { }
+                if (!checking) break;
+                if (busy || (ttsReady && tts.isSpeaking())) continue;
+                byte[] j = cam.snapshot();
+                if (j == null) continue;
+                try {
+                    String known;
+                    synchronized (marks) {
+                        StringBuilder k = new StringBuilder();
+                        for (java.util.Map.Entry<String, List<String>> e : marks.entrySet()) k.append(e.getKey()).append("번: 이미 확인한 체크 ").append(e.getValue()).append("\n");
+                        known = k.length() == 0 ? "아직 없음" : k.toString();
+                    }
+                    String p = base() + "학생이 책의 객관식 보기에 펜으로 체크(동그라미, V표, 밑줄)를 해. 사진에서 체크 표시를 찾아.\n이미 확인한 체크(다시 보고하지 마):\n" + known
+                            + "\n새 체크가 없으면 NONE 이라고만. 새 체크가 있으면 가장 최근 것 하나만 한 줄 JSON으로만:\n"
+                            + "{\"problem\":\"문제번호\",\"marked\":\"체크한 보기 번호\",\"correct\":\"정답 보기 번호\",\"why_wrong\":\"체크한 보기가 틀렸다면 이유 한 문장\",\"hint\":\"정답을 말하지 않는 힌트 한 문장\",\"explain\":\"정답인 이유 한두 문장\"}\n문제를 직접 풀어서 정답을 정해. 확실하지 않으면 NONE.";
+                    String a = Gemini.askWithRetry(key(), models(), p, j, null, this::log).trim();
+                    if (a.toUpperCase().startsWith("NONE") || !a.contains("{")) continue;
+                    org.json.JSONObject r = new org.json.JSONObject(a.substring(a.indexOf('{'), a.lastIndexOf('}') + 1));
+                    String prob = r.optString("problem").replaceAll("[^0-9]", ""), mk = r.optString("marked").replaceAll("[^0-9]", ""), ok = r.optString("correct").replaceAll("[^0-9]", "");
+                    if (prob.isEmpty() || mk.isEmpty() || (prob + ":" + mk).equals(lastSeen)) continue;
+                    lastSeen = prob + ":" + mk;
+                    List<String> tries;
+                    synchronized (marks) {
+                        tries = marks.computeIfAbsent(prob, x -> new ArrayList<>());
+                        if (tries.contains(mk) || tries.contains("OK")) continue;
+                        tries.add(mk);
+                    }
+                    String msg;
+                    if (!ok.isEmpty() && mk.equals(ok)) { synchronized (marks) { tries.add("OK"); } msg = "⭕ " + prob + "번, 맞았어요! " + r.optString("explain"); }
+                    else if (tries.size() < 2) msg = "❌ " + prob + "번, " + mk + "번은 아니에요. " + r.optString("why_wrong") + " " + r.optString("hint") + " 한 번 더 생각해 봐요.";
+                    else { synchronized (marks) { tries.add("OK"); } msg = "💡 " + prob + "번, 아쉬워요. 정답은 " + ok + "번이에요. " + r.optString("explain"); savePhoto(j, "AI캠_오답노트"); }
+                    session.add("체크 → " + msg);
+                    show(msg, true);
+                } catch (Exception e) { log("체크 확인 오류: " + e.getMessage()); }
+            }
+        }).start();
+    }
+
+    private String report() throws Exception {
+        if (session.isEmpty()) return "아직 오늘 기록이 없어요.";
+        int mins = (int) ((System.currentTimeMillis() - start) / 60000);
+        StringBuilder sb = new StringBuilder();
+        for (String s : session) sb.append("- ").append(s.length() > 250 ? s.substring(0, 250) : s).append('\n');
+        String a = Gemini.askWithRetry(key(), models(), "다음은 오늘 AI 캠으로 한 일 기록이야 (" + mins + "분).\n" + sb
+                + "\n한 일, 잘한 점, 다음에 할 것을 5문장 이내로 정리해 줘. 블로그나 리포트로 쓸 수 있게. 마크다운 없이.", null, null, this::log).trim();
+        return "📝 오늘 기록 (" + new SimpleDateFormat("M월 d일", Locale.KOREA).format(new Date()) + ", " + mins + "분)\n" + a;
+    }
+
+    private void stopLoops() {
+        watching = false; checking = false;
+        if (watchLabel != null) watchLabel.setText("지켜보기 켜기");
+        if (checkLabel != null) checkLabel.setText("체크 확인 켜기");
+    }
+
+    private void savePhoto(byte[] jpeg, String folder) {
+        try {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Images.Media.DISPLAY_NAME, "aicam_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.KOREA).format(new Date()) + ".jpg");
+            v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+            v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/" + folder);
+            android.net.Uri u = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+            if (u != null) try (OutputStream o = getContentResolver().openOutputStream(u)) { o.write(jpeg); }
+        } catch (Exception e) { log("사진 저장 실패: " + e.getMessage()); }
+    }
+
+    private String history() {
+        if (session.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder("\n(최근 기록: ");
+        for (int i = Math.max(0, session.size() - 3); i < session.size(); i++) { String s = session.get(i); sb.append(s.length() > 150 ? s.substring(0, 150) : s).append(" / "); }
+        return sb.append(")").toString();
+    }
+
+    private String ask(String prompt, byte[] jpeg, byte[] wav) throws Exception {
+        log("생각 중…");
+        return Gemini.askWithRetry(key(), models(), prompt, jpeg, wav, this::log).trim();
+    }
+
+    private void show(String s, boolean speak) {
+        runOnUiThread(() -> answer.setText(s));
+        if (speak && prefs.getBoolean("speak", true)) say(s.replaceAll("^[^가-힣A-Za-z0-9]+", ""));
+    }
+
+    private void say(String s) { if (ttsReady) { tts.setSpeechRate(1.05f); tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "a" + System.nanoTime()); } }
+
+    private void waitSpeech(int sec) {
+        long end = System.currentTimeMillis() + sec * 1000L;
+        try { Thread.sleep(300); } catch (InterruptedException ignored) { }
+        while (ttsReady && tts.isSpeaking() && System.currentTimeMillis() < end) { try { Thread.sleep(100); } catch (InterruptedException ignored) { } }
+    }
+
+    // ============================== 키 ==============================
+    private String key() { return prefs.getString("key", "").trim(); }
+    private String models() { return prefs.getString("model", "gemini-3.8-flash, gemini-flash-lite-latest"); }
+
+    private void saveKey() {
+        if (keyEdit == null) return;
+        prefs.edit().putString("key", keyEdit.getText().toString().replaceAll("\\s", "")).putString("model", modelEdit.getText().toString().trim()).apply();
+    }
+
+    private void updateKey() {
+        String k = key();
+        if (k.isEmpty()) { keyStatus.setText("❌ API 키가 없어요"); keyStatus.setTextColor(RED); return; }
+        keyStatus.setText("🔑 키: " + (k.length() > 10 ? k.substring(0, 5) + "…" + k.substring(k.length() - 4) : k));
+        keyStatus.setTextColor(TXT);
+    }
+
+    private void importKey(boolean tell) {
+        try (android.database.Cursor c = getContentResolver().query(android.net.Uri.parse("content://com.jengburi.glassesai.key"), null, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null && !c.getString(0).trim().isEmpty()) {
+                String k = c.getString(0).trim(), m = c.getString(1);
+                SharedPreferences.Editor e = prefs.edit().putString("key", k);
+                if (m != null && m.contains("gemini")) e.putString("model", m.trim());
+                e.apply();
+                if (keyEdit != null) { keyEdit.setText(k); if (m != null && m.contains("gemini")) modelEdit.setText(m.trim()); }
+                updateKey();
+                log("🔑 안경 앱에서 키를 가져왔어요");
+                if (tell) toast("안경 앱의 키를 가져왔어요");
+                return;
+            }
+            if (tell) toast("안경 앱에 저장된 키가 없어요");
+        } catch (Exception e) {
+            if (tell) toast("안경 앱 키를 못 가져왔어요. 안경 앱을 최신으로 업데이트한 뒤 이 앱을 다시 설치해 주세요");
+            log("안경 앱 키 가져오기 실패: " + e.getMessage());
+        }
+    }
+
+    private void pasteKey() {
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            CharSequence c = cm.hasPrimaryClip() ? cm.getPrimaryClip().getItemAt(0).coerceToText(this) : null;
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(AIza[0-9A-Za-z_\\-]{20,}|AQ\\.[0-9A-Za-z_\\-\\.]{20,})").matcher(c == null ? "" : c);
+            if (!m.find()) { toast("복사한 글에서 키를 못 찾았어요"); return; }
+            keyEdit.setText(m.group(1)); saveKey(); updateKey(); toast("키를 넣었어요");
+        } catch (Exception e) { toast("붙여넣기 실패"); }
+    }
+
+    private void testKey() {
+        saveKey(); updateKey();
+        keyStatus.setText("⏳ 키 확인 중…");
+        new Thread(() -> {
+            String msg; int c;
+            try { Gemini.askWithRetry(key(), models(), "'연결 성공'이라고만 답해.", null, null, this::log); msg = "✅ 키가 잘 돼요!"; c = GREEN; }
+            catch (Exception e) { msg = "❌ " + e.getMessage(); c = RED; }
+            String fm = msg; int fc = c;
+            runOnUiThread(() -> { keyStatus.setText(fm); keyStatus.setTextColor(fc); });
+        }).start();
+    }
+
+    // ============================== 꾸미기 ==============================
+    private void log(String s) {
+        synchronized (logBuf) {
+            logBuf.insert(0, new SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(new Date()) + " " + s + "\n");
+            if (logBuf.length() > 2500) logBuf.setLength(2500);
+        }
+        runOnUiThread(() -> { if (logView != null) logView.setText(logBuf.toString()); });
+    }
+
+    private void toast(String s) { android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_SHORT).show(); }
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    private GradientDrawable round(int color, int r) { GradientDrawable g = new GradientDrawable(); g.setColor(color); g.setCornerRadius(dp(r)); return g; }
+    private android.graphics.drawable.Drawable press(int color, int r) { return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), round(color, r), round(0xFFFFFFFF, r)); }
+
+    private TextView text(String s, float sp, int color, boolean bold) {
+        TextView t = new TextView(this); t.setText(s); t.setTextSize(sp); t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+    private TextView label(String s) { TextView t = text(s, 13, SUB, true); t.setPadding(0, dp(14), 0, dp(4)); return t; }
+
+    private LinearLayout card(LinearLayout parent) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(16), dp(14), dp(16), dp(14));
+        c.setBackground(round(CARD, 18));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(8); lp.bottomMargin = dp(4);
+        parent.addView(c, lp);
+        return c;
+    }
+
+    private LinearLayout row(LinearLayout parent) { LinearLayout r = new LinearLayout(this); parent.addView(r, new LinearLayout.LayoutParams(-1, -2)); return r; }
+
+    private View bigTile(LinearLayout parent, String emoji, String title, String sub) {
+        LinearLayout t = new LinearLayout(this);
+        t.setGravity(Gravity.CENTER_VERTICAL);
+        t.setPadding(dp(20), dp(18), dp(20), dp(18));
+        t.setBackground(press(ACC, 24));
+        t.addView(text(emoji, 30, 0xFF1A1205, false));
+        LinearLayout tx = new LinearLayout(this);
+        tx.setOrientation(LinearLayout.VERTICAL);
+        tx.setPadding(dp(14), 0, 0, 0);
+        tx.addView(text(title, 20, 0xFF1A1205, true));
+        tx.addView(text(sub, 12, 0xB01A1205, false));
+        t.addView(tx, new LinearLayout.LayoutParams(0, -2, 1f));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(10); lp.bottomMargin = dp(4);
+        parent.addView(t, lp);
+        return t;
+    }
+
+    private View tile(LinearLayout row, String emoji, String name, String ex, int color) {
+        LinearLayout t = new LinearLayout(this);
+        t.setOrientation(LinearLayout.VERTICAL);
+        t.setPadding(dp(14), dp(12), dp(14), dp(12));
+        GradientDrawable bg = round(CARD, 18);
+        bg.setStroke(dp(1), (color & 0x00FFFFFF) | 0x55000000);
+        t.setBackground(new RippleDrawable(ColorStateList.valueOf((color & 0x00FFFFFF) | 0x44000000), bg, round(0xFFFFFFFF, 18)));
+        t.addView(text(emoji, 22, TXT, false));
+        TextView n = text(name, 15, TXT, true); n.setPadding(0, dp(4), 0, 0); t.addView(n);
+        TextView e = text(ex, 11, color, false); e.setPadding(0, dp(2), 0, 0); t.addView(e);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1f);
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        row.addView(t, lp);
+        return t;
+    }
+
+    private TextView smallBtn(LinearLayout row, String s) {
+        TextView t = text(s, 13, TXT, true);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(4), dp(12), dp(4), dp(12));
+        t.setBackground(press(CARD2, 14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        row.addView(t, lp);
+        return t;
+    }
+
+    private EditText edit(LinearLayout parent) {
+        EditText e = new EditText(this);
+        e.setSingleLine(); e.setTextColor(TXT); e.setTextSize(15);
+        e.setPadding(dp(12), dp(10), dp(12), dp(10));
+        e.setBackground(round(CARD2, 12));
+        parent.addView(e, new LinearLayout.LayoutParams(-1, -2));
+        return e;
+    }
+
+    private Switch sw(LinearLayout parent, String s, String key, boolean def) {
+        Switch c = new Switch(this);
+        c.setText(s); c.setTextColor(TXT); c.setTextSize(14);
+        c.setPadding(0, dp(10), 0, dp(10));
+        c.setThumbTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}}, new int[]{ACC, 0xFF8A8F99}));
+        c.setTrackTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}}, new int[]{0x88FFB020, 0xFF3A3F4A}));
+        c.setChecked(prefs.getBoolean(key, def));
+        c.setOnCheckedChangeListener((v, on) -> prefs.edit().putBoolean(key, on).apply());
+        parent.addView(c, new LinearLayout.LayoutParams(-1, -2));
+        return c;
+    }
+
+    interface OnPick { void pick(int i); }
+
+    private void chips(LinearLayout parent, String[] items, int perRow, int sel, OnPick cb) {
+        List<TextView> vs = new ArrayList<>();
+        LinearLayout r = null;
+        for (int i = 0; i < items.length; i++) {
+            if (i % perRow == 0) { r = new LinearLayout(this); parent.addView(r, new LinearLayout.LayoutParams(-1, -2)); }
+            TextView t = text(items[i], 13, TXT, true);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(dp(4), dp(10), dp(4), dp(10));
+            final int idx = i;
+            t.setOnClickListener(v -> { for (int k = 0; k < vs.size(); k++) paint(vs.get(k), k == idx); cb.pick(idx); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+            lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+            r.addView(t, lp);
+            vs.add(t);
+        }
+        if (items.length % perRow != 0) for (int k = items.length % perRow; k < perRow; k++) r.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        for (int k = 0; k < vs.size(); k++) paint(vs.get(k), k == sel);
+    }
+
+    private void paint(TextView t, boolean on) { t.setBackground(round(on ? ACC : CARD2, 12)); t.setTextColor(on ? 0xFF1A1205 : TXT); }
+}

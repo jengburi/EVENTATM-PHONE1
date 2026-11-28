@@ -1,0 +1,197 @@
+package com.jengburi.aicam;
+
+import android.graphics.ImageFormat;
+import android.graphics.Rect;
+import android.graphics.YuvImage;
+import android.hardware.usb.UsbDevice;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.view.Surface;
+
+import com.herohan.uvcapp.CameraHelper;
+import com.herohan.uvcapp.ICameraHelper;
+import com.serenegiant.usb.Size;
+import com.serenegiant.usb.UVCCamera;
+import com.serenegiant.usb.UVCParam;
+
+import java.io.ByteArrayOutputStream;
+import java.util.List;
+
+/**
+ * USB 웹캠(UVC)을 계속 켜 두고 화면에 보여 주면서, 가장 최근 장면을 JPEG 로 꺼내 준다.
+ * (쟁부리 AI 안경 앱에서 실제로 잘 되던 '카메라 도우미' 방식)
+ */
+public class Cam {
+    public interface Listener { void onState(String s, boolean ok); }
+
+    private final LogSink log;
+    private final Listener listener;
+    private final HandlerThread ht = new HandlerThread("aicam-cam");
+    private final Handler h;
+    private CameraHelper helper;
+    private Surface surface;
+    private boolean opened, selected;
+    private volatile byte[] latest;
+    private final int[] dims = {1280, 720};
+
+    public Cam(LogSink log, Listener listener) {
+        this.log = log;
+        this.listener = listener;
+        ht.start();
+        h = new Handler(ht.getLooper());
+    }
+
+    public boolean isOpen() { return opened && latest != null; }
+
+    public void start() {
+        h.post(() -> {
+            if (helper != null) return;
+            try {
+                helper = new CameraHelper();
+                helper.setStateCallback(new ICameraHelper.StateCallback() {
+                    @Override public void onAttach(UsbDevice d) { if (!selected) { selected = true; helper.selectDevice(d); } }
+                    @Override public void onDeviceOpen(UsbDevice d, boolean first) {
+                        UVCParam prm = new UVCParam();
+                        if (round == 0) { try { prm.setQuirks(UVCCamera.getRecommendedPlatformQuirks()); } catch (Throwable ignored) { } }
+                        else prm.setQuirks(0);
+                        helper.openCamera(prm);
+                    }
+                    @Override public void onCameraOpen(UsbDevice d) {
+                        opened = true;
+                        try {
+                            candidates = candidates();
+                            tryIdx = -1;
+                            if (surface != null) helper.addSurface(surface, false);
+                            helper.setFrameCallback(frame -> {
+                                byte[] nv = new byte[frame.remaining()];
+                                frame.get(nv);
+                                fixDims(nv.length);
+                                latest = nv;
+                            }, UVCCamera.PIXEL_FORMAT_NV21);
+                            nextFormat();
+                        } catch (Exception e) { listener.onState("웹캠 시작 실패: " + e.getMessage(), false); }
+                    }
+                    @Override public void onCameraClose(UsbDevice d) { opened = false; latest = null; }
+                    @Override public void onDeviceClose(UsbDevice d) { opened = false; }
+                    @Override public void onDetach(UsbDevice d) { opened = false; selected = false; latest = null; listener.onState("웹캠이 빠졌어요. 다시 꽂아 주세요", false); }
+                    @Override public void onCancel(UsbDevice d) { selected = false; listener.onState("웹캠 사용을 허용해 주세요", false); }
+                    @Override public void onError(UsbDevice d, com.herohan.uvcapp.CameraException e) { listener.onState("웹캠 오류 " + e.getCode(), false); }
+                });
+                h.postDelayed(() -> {
+                    if (selected || helper == null) return;
+                    List<UsbDevice> l = helper.getDeviceList();
+                    if (l != null && !l.isEmpty()) { selected = true; helper.selectDevice(l.get(0)); }
+                    else listener.onState("웹캠을 휴대폰에 꽂아 주세요 (USB-C / OTG)", false);
+                }, 800);
+            } catch (Throwable t) { listener.onState("웹캠 준비 실패: " + t.getMessage(), false); }
+        });
+    }
+
+    private List<Size> candidates;
+    /** 0 = 호환 옵션 켜고, 1 = 호환 옵션 끄고 다시 연결 */
+    private int round = 0;
+    private int tryIdx;
+
+    /** 지원하는 화면 형식 중 잘 될 것부터 순서대로 (MJPEG 1280×720 → 1920×1080 → 640×480 → 무압축 작은 것) */
+    private List<Size> candidates() {
+        List<Size> out = new java.util.ArrayList<>();
+        try {
+            List<Size> list = helper.getSupportedSizeList();
+            if (list == null) return out;
+            StringBuilder sb = new StringBuilder("웹캠이 지원하는 형식: ");
+            for (Size s : list) sb.append(s.width).append('x').append(s.height).append(s.type == UVCCamera.UVC_VS_FRAME_MJPEG ? "(MJPEG) " : s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED ? "(YUV) " : "(" + s.type + ") ");
+            log.log(sb.toString());
+            int[][] pref = {{1280, 720}, {1920, 1080}, {1024, 768}, {800, 600}, {640, 480}, {640, 360}};
+            for (int[] p : pref) for (Size s : list) if (s.type == UVCCamera.UVC_VS_FRAME_MJPEG && s.width == p[0] && s.height == p[1]) out.add(s);
+            int[][] yuv = {{640, 480}, {640, 360}, {1280, 720}};
+            for (int[] p : yuv) for (Size s : list) if (s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED && s.width == p[0] && s.height == p[1]) out.add(s);
+            for (Size s : list) if (!out.contains(s) && (s.type == UVCCamera.UVC_VS_FRAME_MJPEG || s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED) && (long) s.width * s.height <= 1920L * 1080) out.add(s);
+        } catch (Throwable t) { log.log("형식 목록 실패: " + t.getMessage()); }
+        return out;
+    }
+
+    /** 다음 형식으로 바꿔서 시작하고, 3초 안에 화면이 안 오면 또 다음 형식 */
+    private void nextFormat() {
+        latest = null;
+        tryIdx++;
+        try { helper.stopPreview(); } catch (Throwable ignored) { }
+        if (candidates != null && tryIdx < candidates.size()) {
+            Size s = candidates.get(tryIdx);
+            try { helper.setPreviewSize(s); dims[0] = s.width; dims[1] = s.height; } catch (Throwable t) { log.log("형식 바꾸기 실패: " + t.getMessage()); }
+            log.log("화면 형식 시도 " + (tryIdx + 1) + ": " + s.width + "×" + s.height + (s.type == UVCCamera.UVC_VS_FRAME_MJPEG ? " MJPEG" : " YUV"));
+        } else if (tryIdx > 0) {
+            listener.onState("웹캠 화면이 안 나와요. 웹캠 모드/설정을 확인해 주세요", false);
+            return;
+        }
+        try { helper.startPreview(); } catch (Throwable t) { log.log("화면 시작 실패: " + t.getMessage()); }
+        final int my = tryIdx;
+        h.postDelayed(() -> {
+            if (helper == null || !opened || tryIdx != my) return;
+            if (latest != null) { listener.onState("📷 웹캠 연결됨 " + dims[0] + "×" + dims[1], true); return; }
+            if (candidates != null && tryIdx + 1 < candidates.size()) { listener.onState("화면 형식 맞추는 중… (" + (tryIdx + 2) + "/" + candidates.size() + ")", false); nextFormat(); }
+            else if (round == 0) {
+                round = 1;
+                log.log("모든 형식 실패 → 호환 옵션을 끄고 다시 연결해 볼게요");
+                listener.onState("다른 연결 방식으로 다시 시도 중…", false);
+                try { helper.stopPreview(); helper.closeCamera(); } catch (Throwable ignored) { }
+                h.postDelayed(() -> {
+                    if (helper == null) return;
+                    UVCParam prm = new UVCParam();
+                    prm.setQuirks(0);
+                    try { helper.openCamera(prm); } catch (Throwable t) { log.log("다시 열기 실패: " + t.getMessage()); }
+                }, 1200);
+            }
+            else listener.onState("웹캠은 연결됐는데 화면이 안 와요. 진행 기록을 캡처해 주세요", false);
+        }, 3500);
+    }
+
+    /** (예전 방식) 1280×720 MJPEG 우선 */
+    private void pickSize() {
+        try {
+            List<Size> list = helper.getSupportedSizeList();
+            if (list == null) return;
+            Size best = null;
+            for (Size s : list) {
+                if ((long) s.width * s.height > 1920L * 1080) continue;
+                if (best == null || s.width * s.height > best.width * best.height) best = s;
+            }
+            if (best != null && (best.width != dims[0] || best.height != dims[1])) helper.setPreviewSize(best);
+        } catch (Throwable ignored) { }
+    }
+
+    public void setSurface(Surface s) {
+        h.post(() -> {
+            if (helper != null && opened) {
+                try { if (surface != null) helper.removeSurface(surface); } catch (Throwable ignored) { }
+                try { if (s != null) helper.addSurface(s, false); } catch (Throwable ignored) { }
+            }
+            surface = s;
+        });
+    }
+
+    public void stop() {
+        h.post(() -> {
+            try { if (helper != null) { helper.setFrameCallback(null, 0); helper.stopPreview(); helper.closeCamera(); helper.release(); } } catch (Throwable ignored) { }
+            helper = null; opened = false; selected = false; latest = null;
+        });
+    }
+
+    /** 지금 보이는 장면을 JPEG 로 (없으면 null) */
+    public byte[] snapshot() { return snapshot(88); }
+
+    public byte[] snapshot(int quality) {
+        byte[] nv = latest;
+        if (nv == null) return null;
+        int w = dims[0], hh = dims[1];
+        YuvImage y = new YuvImage(nv, ImageFormat.NV21, w, hh, null);
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        y.compressToJpeg(new Rect(0, 0, w, hh), quality, bo);
+        return bo.toByteArray();
+    }
+
+    private void fixDims(int len) {
+        if (dims[0] * dims[1] * 3 / 2 == len) return;
+        int[][] c = {{1920, 1080}, {1280, 720}, {1280, 960}, {1024, 768}, {800, 600}, {640, 480}, {640, 360}, {2560, 1440}};
+        for (int[] x : c) if (x[0] * x[1] * 3 / 2 == len) { dims[0] = x[0]; dims[1] = x[1]; return; }
+    }
+}
