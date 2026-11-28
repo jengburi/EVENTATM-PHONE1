@@ -52,7 +52,8 @@ public class Cam {
                     @Override public void onAttach(UsbDevice d) { if (!selected) { selected = true; helper.selectDevice(d); } }
                     @Override public void onDeviceOpen(UsbDevice d, boolean first) {
                         UVCParam prm = new UVCParam();
-                        try { prm.setQuirks(UVCCamera.getRecommendedPlatformQuirks()); } catch (Throwable ignored) { }
+                        if (round == 0) { try { prm.setQuirks(UVCCamera.getRecommendedPlatformQuirks()); } catch (Throwable ignored) { } }
+                        else prm.setQuirks(0);
                         helper.openCamera(prm);
                     }
                     @Override public void onCameraOpen(UsbDevice d) {
@@ -87,6 +88,8 @@ public class Cam {
     }
 
     private List<Size> candidates;
+    /** 0 = 호환 옵션 켜고, 1 = 호환 옵션 끄고 다시 연결 */
+    private int round = 0;
     private int tryIdx;
 
     /** 지원하는 화면 형식 중 잘 될 것부터 순서대로 (MJPEG 1280×720 → 1920×1080 → 640×480 → 무압축 작은 것) */
@@ -126,6 +129,18 @@ public class Cam {
             if (helper == null || !opened || tryIdx != my) return;
             if (latest != null) { listener.onState("📷 웹캠 연결됨 " + dims[0] + "×" + dims[1], true); return; }
             if (candidates != null && tryIdx + 1 < candidates.size()) { listener.onState("화면 형식 맞추는 중… (" + (tryIdx + 2) + "/" + candidates.size() + ")", false); nextFormat(); }
+            else if (round == 0) {
+                round = 1;
+                log.log("모든 형식 실패 → 호환 옵션을 끄고 다시 연결해 볼게요");
+                listener.onState("다른 연결 방식으로 다시 시도 중…", false);
+                try { helper.stopPreview(); helper.closeCamera(); } catch (Throwable ignored) { }
+                h.postDelayed(() -> {
+                    if (helper == null) return;
+                    UVCParam prm = new UVCParam();
+                    prm.setQuirks(0);
+                    try { helper.openCamera(prm); } catch (Throwable t) { log.log("다시 열기 실패: " + t.getMessage()); }
+                }, 1200);
+            }
             else listener.onState("웹캠은 연결됐는데 화면이 안 와요. 진행 기록을 캡처해 주세요", false);
         }, 3500);
     }
