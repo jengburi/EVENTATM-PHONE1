@@ -58,9 +58,8 @@ public class Cam {
                     @Override public void onCameraOpen(UsbDevice d) {
                         opened = true;
                         try {
-                            pickSize();
-                            Size ps = helper.getPreviewSize();
-                            if (ps != null) { dims[0] = ps.width; dims[1] = ps.height; }
+                            candidates = candidates();
+                            tryIdx = -1;
                             if (surface != null) helper.addSurface(surface, false);
                             helper.setFrameCallback(frame -> {
                                 byte[] nv = new byte[frame.remaining()];
@@ -68,8 +67,7 @@ public class Cam {
                                 fixDims(nv.length);
                                 latest = nv;
                             }, UVCCamera.PIXEL_FORMAT_NV21);
-                            helper.startPreview();
-                            listener.onState("📷 웹캠 연결됨 " + dims[0] + "×" + dims[1], true);
+                            nextFormat();
                         } catch (Exception e) { listener.onState("웹캠 시작 실패: " + e.getMessage(), false); }
                     }
                     @Override public void onCameraClose(UsbDevice d) { opened = false; latest = null; }
@@ -88,7 +86,51 @@ public class Cam {
         });
     }
 
-    /** 1280×720 MJPEG 우선 (2K 웹캠도 이 크기면 빠르고 글씨도 잘 보여요) */
+    private List<Size> candidates;
+    private int tryIdx;
+
+    /** 지원하는 화면 형식 중 잘 될 것부터 순서대로 (MJPEG 1280×720 → 1920×1080 → 640×480 → 무압축 작은 것) */
+    private List<Size> candidates() {
+        List<Size> out = new java.util.ArrayList<>();
+        try {
+            List<Size> list = helper.getSupportedSizeList();
+            if (list == null) return out;
+            StringBuilder sb = new StringBuilder("웹캠이 지원하는 형식: ");
+            for (Size s : list) sb.append(s.width).append('x').append(s.height).append(s.type == UVCCamera.UVC_VS_FRAME_MJPEG ? "(MJPEG) " : s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED ? "(YUV) " : "(" + s.type + ") ");
+            log.log(sb.toString());
+            int[][] pref = {{1280, 720}, {1920, 1080}, {1024, 768}, {800, 600}, {640, 480}, {640, 360}};
+            for (int[] p : pref) for (Size s : list) if (s.type == UVCCamera.UVC_VS_FRAME_MJPEG && s.width == p[0] && s.height == p[1]) out.add(s);
+            int[][] yuv = {{640, 480}, {640, 360}, {1280, 720}};
+            for (int[] p : yuv) for (Size s : list) if (s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED && s.width == p[0] && s.height == p[1]) out.add(s);
+            for (Size s : list) if (!out.contains(s) && (s.type == UVCCamera.UVC_VS_FRAME_MJPEG || s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED) && (long) s.width * s.height <= 1920L * 1080) out.add(s);
+        } catch (Throwable t) { log.log("형식 목록 실패: " + t.getMessage()); }
+        return out;
+    }
+
+    /** 다음 형식으로 바꿔서 시작하고, 3초 안에 화면이 안 오면 또 다음 형식 */
+    private void nextFormat() {
+        latest = null;
+        tryIdx++;
+        try { helper.stopPreview(); } catch (Throwable ignored) { }
+        if (candidates != null && tryIdx < candidates.size()) {
+            Size s = candidates.get(tryIdx);
+            try { helper.setPreviewSize(s); dims[0] = s.width; dims[1] = s.height; } catch (Throwable t) { log.log("형식 바꾸기 실패: " + t.getMessage()); }
+            log.log("화면 형식 시도 " + (tryIdx + 1) + ": " + s.width + "×" + s.height + (s.type == UVCCamera.UVC_VS_FRAME_MJPEG ? " MJPEG" : " YUV"));
+        } else if (tryIdx > 0) {
+            listener.onState("웹캠 화면이 안 나와요. 웹캠 모드/설정을 확인해 주세요", false);
+            return;
+        }
+        try { helper.startPreview(); } catch (Throwable t) { log.log("화면 시작 실패: " + t.getMessage()); }
+        final int my = tryIdx;
+        h.postDelayed(() -> {
+            if (helper == null || !opened || tryIdx != my) return;
+            if (latest != null) { listener.onState("📷 웹캠 연결됨 " + dims[0] + "×" + dims[1], true); return; }
+            if (candidates != null && tryIdx + 1 < candidates.size()) { listener.onState("화면 형식 맞추는 중… (" + (tryIdx + 2) + "/" + candidates.size() + ")", false); nextFormat(); }
+            else listener.onState("웹캠은 연결됐는데 화면이 안 와요. 진행 기록을 캡처해 주세요", false);
+        }, 3500);
+    }
+
+    /** (예전 방식) 1280×720 MJPEG 우선 */
     private void pickSize() {
         try {
             List<Size> list = helper.getSupportedSizeList();
