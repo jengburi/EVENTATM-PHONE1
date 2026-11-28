@@ -101,16 +101,14 @@ public class LiveSession {
         if (model == null) { ui.onState("라이브 모델을 찾지 못했어요 (키를 확인해 주세요)"); running = false; return; }
         audioOut = model.contains("audio");
         AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
-        int oldMode = am.getMode();
-        am.setMode(AudioManager.MODE_IN_COMMUNICATION); // 에코 제거(선생님 목소리가 마이크로 다시 안 들어가게)
-        am.setSpeakerphoneOn(true);
+        // 블루투스 스피커에서는 에코 제거가 잘 안 돼서, AI가 말하는 동안엔 마이크를 잠시 막는 방식(무전기처럼)으로 겹침을 막아요
         AudioRecord rec = null;
         int reconnects = 0;
         try {
             if (audioOut) startPlayer();
             int rate = 16000, frame = rate / 10;
             int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, AudioFormat.CHANNEL_IN_MONO,
+            rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2));
             rec.startRecording();
             short[] buf = new short[frame];
@@ -128,6 +126,7 @@ public class LiveSession {
                     int n = rec.read(buf, 0, frame);
                     if (n <= 0) continue;
                     byte[] pcm = Mic.bytes(buf, n);
+                    if (aiSpeaking()) java.util.Arrays.fill(pcm, (byte) 0); // 자기 목소리를 다시 듣지 않게
                     ws.send(new JSONObject().put("realtimeInput", new JSONObject().put("audio", new JSONObject()
                             .put("data", Base64.encodeToString(pcm, Base64.NO_WRAP)).put("mimeType", "audio/pcm;rate=16000"))).toString());
                     long now = System.currentTimeMillis();
@@ -152,8 +151,7 @@ public class LiveSession {
             if (rec != null) { try { rec.stop(); } catch (Exception ignored) { } rec.release(); }
             try { if (ws != null) ws.close(1000, "bye"); } catch (Exception ignored) { }
             if (player != null) { try { player.stop(); player.release(); } catch (Exception ignored) { } player = null; }
-            am.setSpeakerphoneOn(false);
-            am.setMode(oldMode);
+
         }
     }
 
@@ -202,7 +200,7 @@ public class LiveSession {
             JSONObject sc = j.optJSONObject("serverContent");
             if (sc == null) return;
             if (sc.optBoolean("interrupted") && player != null) { // 학생이 말을 끊으면 선생님 목소리 멈춤
-                try { player.pause(); player.flush(); player.play(); } catch (Exception ignored) { }
+                try { player.pause(); player.flush(); player.play(); written = (player.getPlaybackHeadPosition() & 0xFFFFFFFFL) * 2; } catch (Exception ignored) { }
             }
             JSONObject in = sc.optJSONObject("inputTranscription");
             if (in != null) { student.append(in.optString("text")); }
@@ -218,6 +216,7 @@ public class LiveSession {
                     if (inline != null && player != null) {
                         byte[] pcm = Base64.decode(inline.optString("data"), Base64.DEFAULT);
                         player.write(pcm, 0, pcm.length);
+                        written += pcm.length;
                     }
                 }
             }
@@ -238,10 +237,28 @@ public class LiveSession {
         if (!s.isEmpty()) ui.onText("student", s);
     }
 
+    private long written = 0, quietUntil = 0;
+
+    /** AI 목소리가 아직 재생 중이면 true (끝난 뒤 0.6초까지) */
+    /** 앱의 다른 목소리(TTS)가 말하는 중인지 (화면 쪽에서 알려 줌) */
+    public volatile java.util.function.BooleanSupplier otherSpeaking;
+
+    public boolean aiSpeaking() {
+        java.util.function.BooleanSupplier o = otherSpeaking;
+        if (o != null && o.getAsBoolean()) { quietUntil = System.currentTimeMillis() + 600; return true; }
+        if (player == null) return System.currentTimeMillis() < quietUntil;
+        long now = System.currentTimeMillis();
+        try {
+            long played = player.getPlaybackHeadPosition() & 0xFFFFFFFFL;
+            if (written / 2 > played + 480) { quietUntil = now + 600; return true; }
+        } catch (Exception ignored) { }
+        return now < quietUntil;
+    }
+
     private void startPlayer() {
         int rate = 24000;
         player = new AudioTrack.Builder()
-                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                 .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())

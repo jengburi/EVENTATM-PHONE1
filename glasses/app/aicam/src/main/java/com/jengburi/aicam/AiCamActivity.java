@@ -307,7 +307,7 @@ public class AiCamActivity extends Activity {
         logView = text("", 12, SUB, false);
         logView.setTextIsSelectable(true);
         lg.addView(logView);
-        TextView ver = text("쟁부리 AI 캠 1.0 · 개인이 만든 무료 앱 · AI 대답은 틀릴 수 있어요", 11, SUB, false);
+        TextView ver = text("쟁부리 AI 캠 1.0.1 · 개인이 만든 무료 앱 · AI 대답은 틀릴 수 있어요", 11, SUB, false);
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0, dp(12), 0, 0);
         col.addView(ver);
@@ -335,7 +335,10 @@ public class AiCamActivity extends Activity {
     // ============================== 동작 ==============================
     interface Job { String run() throws Exception; }
 
+    private boolean liveOn() { return live != null && live.running; }
+
     private void run(String name, Job job) {
+        if (liveOn()) { toast("라이브 중이에요. 그냥 말로 물어보세요 (끝내려면 라이브 버튼)"); return; }
         if (busy) { toast("잠깐만요, 생각 중이에요"); return; }
         saveKey();
         if (key().isEmpty()) { toast("먼저 설정에서 Gemini API 키를 넣어 주세요"); return; }
@@ -386,6 +389,7 @@ public class AiCamActivity extends Activity {
 
     private void toggleWatch() {
         saveKey();
+        if (liveOn()) { toast("라이브 중엔 지켜보기를 쓸 수 없어요"); return; }
         if (key().isEmpty() || mode.watchPrompt == null) { toast(key().isEmpty() ? "먼저 API 키를 넣어 주세요" : "이 모드는 지켜보기가 없어요"); return; }
         watching = !watching;
         watchLabel.setText(watching ? "■ 지켜보기 끄기" : "지켜보기 켜기");
@@ -437,6 +441,7 @@ public class AiCamActivity extends Activity {
             }
             @Override public void onState(String s) { runOnUiThread(() -> { status.setText(s); log(s); }); }
         });
+        live.otherSpeaking = () -> ttsReady && tts.isSpeaking();
         String sys = mode.liveSys + " 한국어로, 짧게 말하듯이.";
         new Thread(() -> {
             live.run(sys);
@@ -463,6 +468,7 @@ public class AiCamActivity extends Activity {
     private void toggleCheck() {
         saveKey();
         if (key().isEmpty()) { toast("먼저 API 키를 넣어 주세요"); return; }
+        if (liveOn()) { toast("라이브 중엔 체크 확인을 쓸 수 없어요"); return; }
         checking = !checking;
         checkLabel.setText(checking ? "■ 체크 확인 끄기" : "체크 확인 켜기");
         if (!checking) return;
@@ -553,7 +559,7 @@ public class AiCamActivity extends Activity {
         if (speak && prefs.getBoolean("speak", true)) say(s.replaceAll("^[^가-힣A-Za-z0-9]+", ""));
     }
 
-    private void say(String s) { if (ttsReady) { tts.setSpeechRate(1.05f); tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "a" + System.nanoTime()); } }
+    private void say(String s) { if (liveOn() && live.isAudio()) return; if (ttsReady) { tts.setSpeechRate(1.05f); tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "a" + System.nanoTime()); } }
 
     private void waitSpeech(int sec) {
         long end = System.currentTimeMillis() + sec * 1000L;

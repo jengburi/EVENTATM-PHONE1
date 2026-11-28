@@ -335,6 +335,7 @@ public class TutorActivity extends Activity {
             }
             @Override public void onState(String s) { runOnUiThread(() -> { status.setText(s); log(s); }); }
         });
+        live.otherSpeaking = () -> ttsReady && tts.isSpeaking();
         String level = LEVELS[prefs.getInt("level", 2)];
         boolean give = prefs.getBoolean("giveAnswer", false);
         new Thread(() -> {
@@ -346,6 +347,7 @@ public class TutorActivity extends Activity {
     private void toggleCheck() {
         saveKey();
         if (key().isEmpty()) { toast("먼저 설정에서 Gemini API 키를 넣어 주세요"); return; }
+        if (live != null && live.running) { toast("라이브 중엔 체크 확인을 쓸 수 없어요"); return; }
         checking = !checking;
         checkTitle.setText(checking ? "■ 체크 확인 끄기" : "체크 확인 켜기");
         if (!checking) { log("체크 확인 끝"); return; }
@@ -414,6 +416,7 @@ public class TutorActivity extends Activity {
     private void toggleWatch() {
         saveKey();
         if (key().isEmpty()) { toast("먼저 설정에서 Gemini API 키를 넣어 주세요"); return; }
+        if (live != null && live.running) { toast("라이브 중엔 지켜보기를 쓸 수 없어요"); return; }
         watching = !watching;
         if (watching && checking) { checking = false; checkTitle.setText("체크 확인 켜기"); }
         watchLabel.setText(watching ? "■ 지켜보기 끄기" : "지켜보기 켜기");
@@ -496,6 +499,7 @@ public class TutorActivity extends Activity {
 
     private void say(String s) {
         if (!ttsReady) return;
+        if (live != null && live.running && live.isAudio()) return; // 라이브 목소리와 겹치지 않게
         tts.setSpeechRate(1.05f);
         tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "t" + System.nanoTime());
     }
