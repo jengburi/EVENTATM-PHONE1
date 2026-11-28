@@ -85,6 +85,7 @@ public class TutorActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) cam.start();
+        if (key().isEmpty()) importKey(false);
         updateKey();
     }
 
@@ -189,7 +190,8 @@ public class TutorActivity extends Activity {
         keyEdit.setText(prefs.getString("key", ""));
         LinearLayout kr = new LinearLayout(this);
         st.addView(kr);
-        smallBtn(kr, "📋 키 붙여넣기").setOnClickListener(v -> pasteKey());
+        smallBtn(kr, "👓 안경 앱 키").setOnClickListener(v -> importKey(true));
+        smallBtn(kr, "📋 붙여넣기").setOnClickListener(v -> pasteKey());
         smallBtn(kr, "✅ 키 테스트").setOnClickListener(v -> testKey());
         st.addView(label("모델"));
         modelEdit = edit(st);
@@ -207,7 +209,7 @@ public class TutorActivity extends Activity {
         logView = text("", 12, SUB, false);
         logView.setTextIsSelectable(true);
         lg.addView(logView);
-        TextView ver = text("쟁부리 AI 과외 1.2 · 개인이 만든 무료 앱 · AI 대답은 틀릴 수 있어요", 11, SUB, false);
+        TextView ver = text("쟁부리 AI 과외 1.3 · 개인이 만든 무료 앱 · AI 대답은 틀릴 수 있어요", 11, SUB, false);
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0, dp(12), 0, 0);
         col.addView(ver);
@@ -519,6 +521,29 @@ public class TutorActivity extends Activity {
         if (k.isEmpty()) { keyStatus.setText("❌ API 키가 없어요 — 아래에 붙여넣어 주세요"); keyStatus.setTextColor(RED); return; }
         keyStatus.setText("🔑 키: " + (k.length() > 10 ? k.substring(0, 5) + "…" + k.substring(k.length() - 4) : k));
         keyStatus.setTextColor(TXT);
+    }
+
+    /** 같은 폰의 '쟁부리 AI 안경' 앱에 저장된 키를 가져오기 (같은 서명 앱만 가능) */
+    private void importKey(boolean tell) {
+        try (android.database.Cursor c = getContentResolver().query(android.net.Uri.parse("content://com.jengburi.glassesai.key"), null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String k = c.getString(0), m = c.getString(1);
+                if (k != null && !k.trim().isEmpty()) {
+                    android.content.SharedPreferences.Editor e = prefs.edit().putString("key", k.trim());
+                    if (m != null && m.contains("gemini")) e.putString("model", m.trim());
+                    e.apply();
+                    if (keyEdit != null) { keyEdit.setText(k.trim()); if (m != null && m.contains("gemini")) modelEdit.setText(m.trim()); }
+                    updateKey();
+                    log("🔑 안경 앱에서 키를 가져왔어요" + (c.getInt(2) == 1 ? " (결제 키)" : ""));
+                    if (tell) toast("안경 앱의 키를 가져왔어요");
+                    return;
+                }
+            }
+            if (tell) toast("안경 앱에 저장된 키가 없어요");
+        } catch (Exception e) {
+            if (tell) toast("안경 앱 키를 못 가져왔어요. 안경 앱을 최신으로 업데이트한 뒤 이 앱을 다시 설치해 주세요");
+            log("안경 앱 키 가져오기 실패: " + e.getMessage());
+        }
     }
 
     private void pasteKey() {
