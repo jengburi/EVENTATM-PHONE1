@@ -87,6 +87,63 @@ public class Cam {
         });
     }
 
+    /** 화질: 0 = 빠름(720p), 1 = 고화질(1080p), 2 = 최고(4K, 지원 시) — 바꾸면 다시 시작해야 적용 */
+    public volatile int quality = 0;
+    public int width() { return dims[0]; }
+    public int height() { return dims[1]; }
+
+    // ---------- 녹화 ----------
+    private volatile boolean recording;
+    public boolean isRecording() { return recording; }
+
+    public interface RecDone { void done(android.net.Uri uri, String err); }
+
+    /** 웹캠 영상 녹화 시작 (갤러리 Movies/폴더 에 저장, 마이크 소리 포함) */
+    public void startRecording(android.content.Context ctx, String folder, String name, boolean audio, RecDone cb) {
+        h.post(() -> {
+            if (helper == null || !opened || recording) { cb.done(null, "웹캠이 아직 준비 안 됐어요"); return; }
+            try {
+                com.herohan.uvcapp.VideoCaptureConfig vc = helper.getVideoCaptureConfig();
+                if (vc != null) {
+                    vc.setAudioCaptureEnable(audio);
+                    vc.setBitRate(dims[0] >= 3000 ? 40_000_000 : dims[0] >= 1900 ? 16_000_000 : 8_000_000);
+                    helper.setVideoCaptureConfig(vc);
+                }
+                android.content.ContentValues v = new android.content.ContentValues();
+                v.put(android.provider.MediaStore.Video.Media.DISPLAY_NAME, name + ".mp4");
+                v.put(android.provider.MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+                v.put(android.provider.MediaStore.Video.Media.RELATIVE_PATH, android.os.Environment.DIRECTORY_MOVIES + "/" + folder);
+                com.herohan.uvcapp.VideoCapture.OutputFileOptions o = new com.herohan.uvcapp.VideoCapture.OutputFileOptions.Builder(
+                        ctx.getContentResolver(), android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v).build();
+                recording = true;
+                helper.startRecording(o, new com.herohan.uvcapp.VideoCapture.OnVideoCaptureCallback() {
+                    @Override public void onStart() { log.log("🔴 녹화 시작 (" + dims[0] + "×" + dims[1] + ")"); }
+                    @Override public void onVideoSaved(com.herohan.uvcapp.VideoCapture.OutputFileResults r) { recording = false; cb.done(r.getSavedUri(), null); }
+                    @Override public void onError(int code, String msg, Throwable t) { recording = false; cb.done(null, "녹화 실패: " + msg); }
+                });
+            } catch (Throwable t) { recording = false; cb.done(null, "녹화 시작 실패: " + t.getMessage()); }
+        });
+    }
+
+    public void stopRecording() {
+        h.post(() -> { try { if (helper != null && recording) helper.stopRecording(); } catch (Throwable t) { recording = false; log.log("녹화 끝내기 실패: " + t.getMessage()); } });
+    }
+
+    /** AI에게 보낼 작은 사진 (4K여도 1280 너비로 줄여서, 빠르게) */
+    public byte[] snapshotForAi(int q) {
+        byte[] full = snapshot(q);
+        if (full == null || dims[0] <= 1400) return full;
+        try {
+            android.graphics.BitmapFactory.Options op = new android.graphics.BitmapFactory.Options();
+            op.inSampleSize = dims[0] >= 3000 ? 3 : 2;
+            android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeByteArray(full, 0, full.length, op);
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            b.compress(android.graphics.Bitmap.CompressFormat.JPEG, q, bo);
+            b.recycle();
+            return bo.toByteArray();
+        } catch (Throwable t) { return full; }
+    }
+
     private List<Size> candidates;
     /** 0 = 호환 옵션 켜고, 1 = 호환 옵션 끄고 다시 연결 */
     private int round = 0;
@@ -101,11 +158,13 @@ public class Cam {
             StringBuilder sb = new StringBuilder("웹캠이 지원하는 형식: ");
             for (Size s : list) sb.append(s.width).append('x').append(s.height).append(s.type == UVCCamera.UVC_VS_FRAME_MJPEG ? "(MJPEG) " : s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED ? "(YUV) " : "(" + s.type + ") ");
             log.log(sb.toString());
-            int[][] pref = {{1280, 720}, {1920, 1080}, {1024, 768}, {800, 600}, {640, 480}, {640, 360}};
+            int[][] pref = quality == 2 ? new int[][]{{3840, 2160}, {2560, 1440}, {1920, 1080}, {1280, 720}, {640, 480}}
+                    : quality == 1 ? new int[][]{{1920, 1080}, {1280, 720}, {2560, 1440}, {640, 480}}
+                    : new int[][]{{1280, 720}, {1920, 1080}, {1024, 768}, {800, 600}, {640, 480}, {640, 360}};
             for (int[] p : pref) for (Size s : list) if (s.type == UVCCamera.UVC_VS_FRAME_MJPEG && s.width == p[0] && s.height == p[1]) out.add(s);
             int[][] yuv = {{640, 480}, {640, 360}, {1280, 720}};
             for (int[] p : yuv) for (Size s : list) if (s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED && s.width == p[0] && s.height == p[1]) out.add(s);
-            for (Size s : list) if (!out.contains(s) && (s.type == UVCCamera.UVC_VS_FRAME_MJPEG || s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED) && (long) s.width * s.height <= 1920L * 1080) out.add(s);
+            for (Size s : list) if (!out.contains(s) && (s.type == UVCCamera.UVC_VS_FRAME_MJPEG || s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED) && (long) s.width * s.height <= (quality == 2 ? 3840L * 2160 : 1920L * 1080)) out.add(s);
         } catch (Throwable t) { log.log("형식 목록 실패: " + t.getMessage()); }
         return out;
     }
@@ -171,8 +230,9 @@ public class Cam {
 
     public void stop() {
         h.post(() -> {
+            try { if (helper != null && recording) helper.stopRecording(); } catch (Throwable ignored) { }
             try { if (helper != null) { helper.setFrameCallback(null, 0); helper.stopPreview(); helper.closeCamera(); helper.release(); } } catch (Throwable ignored) { }
-            helper = null; opened = false; selected = false; latest = null;
+            helper = null; opened = false; selected = false; latest = null; recording = false; round = 0;
         });
     }
 

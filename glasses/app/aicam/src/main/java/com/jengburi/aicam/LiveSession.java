@@ -132,7 +132,7 @@ public class LiveSession {
                     long now = System.currentTimeMillis();
                     if (now - lastFrame >= 1000) { // 1초에 한 장
                         lastFrame = now;
-                        byte[] jpg = cam.snapshot(60);
+                        byte[] jpg = cam.snapshotForAi(60);
                         if (jpg != null) ws.send(new JSONObject().put("realtimeInput", new JSONObject().put("video", new JSONObject()
                                 .put("data", Base64.encodeToString(jpg, Base64.NO_WRAP)).put("mimeType", "image/jpeg"))).toString());
                     }

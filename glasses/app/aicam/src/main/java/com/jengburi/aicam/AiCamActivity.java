@@ -68,7 +68,12 @@ public class AiCamActivity extends Activity {
 
     private TextView status, answer, logView, keyStatus, modeTitle, modeDesc, actionLabel, watchLabel, liveLabel, checkLabel;
     private View actionBtn, watchBtn, liveBtn, askBtn;
-    private LinearLayout tutorRow, modeRow;
+    private LinearLayout tutorRow, modeRow, shootRow;
+    private TextView recLabel, autoLabel;
+    private EditText wantEdit;
+    private volatile boolean autoShoot;
+    private int clips = 0;
+    static final int[] CLIP_SEC = {5, 7, 10, 15};
     private EditText keyEdit, modelEdit;
     private final StringBuilder logBuf = new StringBuilder();
     private final List<TextView> modeChips = new ArrayList<>();
@@ -128,6 +133,11 @@ public class AiCamActivity extends Activity {
         m.watchSec = 60; m.watchPrompt = "반려동물을 지켜보는 중이야. 위험하거나 말썽(물건 물어뜯기, 식탁 위, 쓰레기통 등)이면 한 문장으로 알려 줘. 아니면 PASS 라고만.";
         m.liveSys = "너는 반려동물 통역사야. 웹캠 화면이 1초마다 들어와. 물어보면 동물의 행동과 속마음을 재밌게 말해 줘.";
         m.askHint = "\"얘 지금 기분 어때?\""; modes.add(m);
+
+        m = new Mode("🎥", "AI 촬영", "녹화 · 사진 · AI가 쓸 만한 장면을 골라 자동으로 찍기", RED);
+        m.action = "사진 찍기"; m.actionPrompt = null;
+        m.liveSys = "너는 촬영 감독이야. 웹캠 화면이 1초마다 들어와. 물어보면 지금 장면이 영상으로 쓸 만한지, 어떻게 찍으면 좋은지 짧게 알려 줘.";
+        m.askHint = "\"지금 장면 쓸 만해?\""; modes.add(m);
 
         m = new Mode("🎨", "재미", "그림·작품 평가 · 코디 점수", PURPLE);
         m.action = "평가해 줘"; m.actionPrompt = "사진 속 그림, 만들기 작품, 또는 옷차림을 다정한 심사위원처럼 100점 만점으로 점수 매기고, 잘한 점 하나, 더 좋아질 점 하나를 말해 줘.";
@@ -246,6 +256,25 @@ public class AiCamActivity extends Activity {
         View rep = tile(r2, "📝", "오늘 기록 요약", "한 일 정리", GREEN);
         rep.setOnClickListener(v -> run("요약", this::report));
 
+        // 촬영 전용 버튼
+        shootRow = new LinearLayout(this);
+        shootRow.setOrientation(LinearLayout.VERTICAL);
+        col.addView(shootRow);
+        LinearLayout s1 = row(shootRow);
+        View rec = tile(s1, "🔴", "녹화 시작", "누르면 시작 · 다시 누르면 끝", RED);
+        recLabel = (TextView) ((LinearLayout) rec).getChildAt(1);
+        rec.setOnClickListener(v -> toggleRecord());
+        View auto = tile(s1, "🤖", "자동 촬영 켜기", "쓸 만한 장면을 골라 짧게 찍기", PURPLE);
+        autoLabel = (TextView) ((LinearLayout) auto).getChildAt(1);
+        auto.setOnClickListener(v -> toggleAuto());
+        shootRow.addView(label("찍고 싶은 장면 (비워 두면 AI가 알아서)"));
+        wantEdit = edit(shootRow);
+        wantEdit.setHint("예: 손으로 나무를 다듬는 장면, 완성품을 보여 주는 장면");
+        wantEdit.setText(prefs.getString("want", ""));
+        shootRow.addView(label("자동 촬영 클립 길이"));
+        String[] lens = {"5초", "7초", "10초", "15초"};
+        chips(shootRow, lens, 4, prefs.getInt("clipIdx", 1), i -> prefs.edit().putInt("clipIdx", i).apply());
+
         // 과외 전용 버튼
         tutorRow = new LinearLayout(this);
         tutorRow.setOrientation(LinearLayout.VERTICAL);
@@ -270,7 +299,7 @@ public class AiCamActivity extends Activity {
             cm.setPrimaryClip(android.content.ClipData.newPlainText("AI 캠", answer.getText()));
             toast("복사했어요");
         });
-        smallBtn(small, "💾 사진 저장").setOnClickListener(v -> { byte[] j = cam.snapshot(); if (j != null) { savePhoto(j, "AI캠"); toast("갤러리에 저장했어요"); } });
+        smallBtn(small, "💾 사진 저장").setOnClickListener(v -> takePhoto());
 
         LinearLayout ac = card(col);
         ac.addView(text("AI", 13, ACC, true));
@@ -297,6 +326,10 @@ public class AiCamActivity extends Activity {
         st.addView(label("모델"));
         modelEdit = edit(st);
         modelEdit.setText(prefs.getString("model", "gemini-3.8-flash, gemini-flash-lite-latest"));
+        st.addView(label("웹캠 화질 (사진·녹화) — 바꾸면 웹캠을 다시 연결해요"));
+        String[] qs = {"빠름 720p", "고화질 1080p", "최고 4K"};
+        cam.quality = prefs.getInt("quality", 0);
+        chips(st, qs, 3, cam.quality, i -> { prefs.edit().putInt("quality", i).apply(); cam.quality = i; cam.stop(); cam.start(); toast("화질을 바꿨어요. 웹캠 화면이 다시 켜질 때까지 잠깐 기다려 주세요"); });
         st.addView(label("과외 학생 수준"));
         chips(st, LEVELS, 3, prefs.getInt("level", 2), i -> prefs.edit().putInt("level", i).apply());
         sw(st, "과외: 질문하면 정답까지 바로 알려주기", "giveAnswer", false);
@@ -307,7 +340,7 @@ public class AiCamActivity extends Activity {
         logView = text("", 12, SUB, false);
         logView.setTextIsSelectable(true);
         lg.addView(logView);
-        TextView ver = text("쟁부리 AI 캠 1.0.1 · 개인이 만든 무료 앱 · AI 대답은 틀릴 수 있어요", 11, SUB, false);
+        TextView ver = text("쟁부리 AI 캠 1.1 · 개인이 만든 무료 앱 · AI 대답은 틀릴 수 있어요", 11, SUB, false);
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0, dp(12), 0, 0);
         col.addView(ver);
@@ -329,6 +362,7 @@ public class AiCamActivity extends Activity {
         ((TextView) ((LinearLayout) ((LinearLayout) askBtn).getChildAt(1)).getChildAt(1)).setText(m.askHint == null ? "" : m.askHint);
         watchBtn.setVisibility(m.watchPrompt == null ? View.INVISIBLE : View.VISIBLE);
         tutorRow.setVisibility(m.name.equals("AI 과외") ? View.VISIBLE : View.GONE);
+        shootRow.setVisibility(m.name.equals("AI 촬영") ? View.VISIBLE : View.GONE);
         answer.setText(m.emoji + " " + m.name + " 모드예요. " + m.desc);
     }
 
@@ -357,7 +391,7 @@ public class AiCamActivity extends Activity {
     }
 
     private byte[] photo() throws Exception {
-        byte[] j = cam.snapshot();
+        byte[] j = cam.snapshotForAi(85);
         if (j == null) throw new Exception("웹캠 화면이 아직 없어요. 웹캠이 꽂혀 있는지 확인해 주세요");
         return j;
     }
@@ -382,6 +416,7 @@ public class AiCamActivity extends Activity {
     }
 
     private String doAction() throws Exception {
+        if (mode.actionPrompt == null) { takePhoto(); return null; }
         String a = ask(base() + mode.actionPrompt, photo(), null);
         session.add(mode.name + " " + mode.action + " → " + a);
         return mode.emoji + " " + a;
@@ -403,7 +438,7 @@ public class AiCamActivity extends Activity {
                 try { Thread.sleep(m.watchSec * 1000L); } catch (InterruptedException ignored) { }
                 if (!watching || mode != m) break;
                 if (busy || (ttsReady && tts.isSpeaking())) continue;
-                byte[] j = cam.snapshot();
+                byte[] j = cam.snapshotForAi(85);
                 if (j == null) continue;
                 try {
                     String p = base() + m.watchPrompt + (lastWatch.isEmpty() ? "" : "\n바로 전에 네가 한 말: \"" + lastWatch + "\" (같은 말 반복 금지)");
@@ -480,7 +515,7 @@ public class AiCamActivity extends Activity {
                 try { Thread.sleep(3000); } catch (InterruptedException ignored) { }
                 if (!checking) break;
                 if (busy || (ttsReady && tts.isSpeaking())) continue;
-                byte[] j = cam.snapshot();
+                byte[] j = cam.snapshotForAi(85);
                 if (j == null) continue;
                 try {
                     String known;
@@ -525,8 +560,89 @@ public class AiCamActivity extends Activity {
         return "📝 오늘 기록 (" + new SimpleDateFormat("M월 d일", Locale.KOREA).format(new Date()) + ", " + mins + "분)\n" + a;
     }
 
+    private String stamp() { return new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.KOREA).format(new Date()); }
+
+    /** 사진 찍기 (지금 화질 그대로) */
+    private void takePhoto() {
+        byte[] j = cam.snapshot(95);
+        if (j == null) { toast("웹캠 화면이 아직 없어요"); return; }
+        savePhoto(j, "AI캠");
+        log("📸 사진 저장 (" + cam.width() + "×" + cam.height() + ") → 갤러리 Pictures/AI캠");
+        runOnUiThread(() -> toast("📸 사진을 저장했어요"));
+    }
+
+    private void toggleRecord() {
+        if (liveOn()) { toast("라이브 중엔 녹화할 수 없어요"); return; }
+        if (cam.isRecording()) { cam.stopRecording(); return; }
+        if (autoShoot) { toast("자동 촬영 중이에요. 먼저 자동 촬영을 꺼 주세요"); return; }
+        recLabel.setText("■ 녹화 끝내기");
+        cam.startRecording(this, "AI캠", "aicam_" + stamp(), true, (uri, err) -> runOnUiThread(() -> {
+            recLabel.setText("녹화 시작");
+            if (err != null) { toast(err); log(err); }
+            else { toast("🎥 영상을 저장했어요 (갤러리 Movies/AI캠)"); log("🎥 녹화 저장 → 갤러리 Movies/AI캠"); }
+        }));
+    }
+
+    /** AI가 몇 초마다 화면을 보고, 쓸 만한 장면이면 짧은 클립을 찍음 */
+    private void toggleAuto() {
+        saveKey();
+        if (key().isEmpty()) { toast("먼저 API 키를 넣어 주세요"); return; }
+        if (liveOn()) { toast("라이브 중엔 자동 촬영을 쓸 수 없어요"); return; }
+        autoShoot = !autoShoot;
+        autoLabel.setText(autoShoot ? "■ 자동 촬영 끄기" : "자동 촬영 켜기");
+        if (!autoShoot) { if (cam.isRecording()) cam.stopRecording(); log("🤖 자동 촬영 끝 (클립 " + clips + "개)"); return; }
+        if (cam.isRecording()) cam.stopRecording();
+        String want = wantEdit.getText().toString().trim();
+        prefs.edit().putString("want", want).apply();
+        int sec = CLIP_SEC[prefs.getInt("clipIdx", 1)];
+        log("🤖 자동 촬영 시작 (" + sec + "초 클립)" + (want.isEmpty() ? "" : " · 원하는 장면: " + want));
+        new Thread(() -> {
+            String lastWhy = "";
+            while (autoShoot) {
+                try { Thread.sleep(2500); } catch (InterruptedException ignored) { }
+                if (!autoShoot || cam.isRecording()) continue;
+                byte[] j = cam.snapshotForAi(70);
+                if (j == null) continue;
+                try {
+                    String p = "너는 유튜브·쇼츠 촬영 감독이야. 첨부 사진은 웹캠으로 지금 보이는 장면이야.\n"
+                            + (want.isEmpty() ? "" : "사용자가 찍고 싶은 장면: " + want + "\n")
+                            + "이 장면이 영상으로 쓸 만한지 0~10점으로 평가해. 높은 점수: 주인공(사람·손·제품·작업)이 화면 안에 선명하고, 움직임이나 볼거리가 있고"
+                            + (want.isEmpty() ? "" : ", 원하는 장면과 맞을 때") + ". 낮은 점수: 빈 화면, 흐림, 가려짐, 아무 일도 없음, 바로 전과 같은 장면.\n"
+                            + (lastWhy.isEmpty() ? "" : "바로 전에 찍은 장면: " + lastWhy + "\n")
+                            + "한 줄 JSON으로만 답해: {\"score\":숫자,\"scene\":\"장면 설명 짧게\"}";
+                    String a = Gemini.askWithRetry(key(), "gemini-flash-lite-latest, " + models(), p, j, null, this::log).trim();
+                    if (!a.contains("{")) continue;
+                    org.json.JSONObject r = new org.json.JSONObject(a.substring(a.indexOf('{'), a.lastIndexOf('}') + 1));
+                    int score = r.optInt("score", 0);
+                    String scene = r.optString("scene");
+                    if (score < 7) { log("🤖 " + score + "점 · " + scene + " (안 찍음)"); continue; }
+                    lastWhy = scene;
+                    final CountDownLatchHolder done = new CountDownLatchHolder();
+                    log("🤖 " + score + "점 · " + scene + " → " + sec + "초 촬영!");
+                    cam.startRecording(this, "AI캠_자동촬영", "auto_" + stamp(), true, (uri, err) -> {
+                        if (err == null) { clips++; session.add("자동 촬영 클립: " + scene); runOnUiThread(() -> answer.setText("🤖 자동 촬영 클립 " + clips + "개 저장됨\n마지막: " + scene)); }
+                        else log(err);
+                        done.latch.countDown();
+                    });
+                    Thread.sleep(sec * 1000L);
+                    cam.stopRecording();
+                    done.latch.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                    Thread.sleep(3000); // 같은 장면 연속 촬영 방지
+                } catch (Exception e) {
+                    log("자동 촬영 오류: " + e.getMessage());
+                    try { Thread.sleep(5000); } catch (InterruptedException ignored) { }
+                }
+            }
+        }).start();
+    }
+
+    static class CountDownLatchHolder { final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1); }
+
     private void stopLoops() {
-        watching = false; checking = false;
+        watching = false; checking = false; autoShoot = false;
+        if (cam != null && cam.isRecording()) cam.stopRecording();
+        if (autoLabel != null) autoLabel.setText("자동 촬영 켜기");
+        if (recLabel != null) recLabel.setText("녹화 시작");
         if (watchLabel != null) watchLabel.setText("지켜보기 켜기");
         if (checkLabel != null) checkLabel.setText("체크 확인 켜기");
     }
