@@ -15,8 +15,9 @@ public class KeyProvider extends ContentProvider {
 
     @Override public Cursor query(Uri uri, String[] p, String s, String[] a, String o) {
         android.content.SharedPreferences prefs = getContext().getSharedPreferences("glassesai", android.content.Context.MODE_PRIVATE);
-        MatrixCursor c = new MatrixCursor(new String[]{"key", "model", "paid"});
-        c.addRow(new Object[]{prefs.getString("key", ""), prefs.getString("model", ""), prefs.getBoolean("paidKey", false) ? 1 : 0});
+        MatrixCursor c = new MatrixCursor(new String[]{"key", "model", "paid", "uploadUrl", "uploadKey"});
+        c.addRow(new Object[]{prefs.getString("key", ""), prefs.getString("model", ""), prefs.getBoolean("paidKey", false) ? 1 : 0,
+                prefs.getString("uploadUrl", ""), prefs.getString("uploadKey", "")});
         return c;
     }
 

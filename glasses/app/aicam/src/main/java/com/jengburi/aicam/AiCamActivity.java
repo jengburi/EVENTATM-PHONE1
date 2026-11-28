@@ -69,7 +69,9 @@ public class AiCamActivity extends Activity {
     private TextView status, answer, logView, keyStatus, modeTitle, modeDesc, actionLabel, watchLabel, liveLabel, checkLabel;
     private View actionBtn, watchBtn, liveBtn, askBtn;
     private LinearLayout tutorRow, modeRow, shootRow;
-    private TextView recLabel, autoLabel;
+    private TextView recLabel, autoLabel, uploadStatus;
+    private final java.util.concurrent.ExecutorService uploadPool = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private int uploaded = 0;
     private EditText wantEdit;
     private volatile boolean autoShoot;
     private int clips = 0;
@@ -166,7 +168,7 @@ public class AiCamActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) cam.start();
-        if (key().isEmpty()) importKey(false);
+        if (key().isEmpty() || prefs.getString("uploadUrl", "").isEmpty()) importKey(false);
         updateKey();
     }
 
@@ -271,6 +273,9 @@ public class AiCamActivity extends Activity {
         wantEdit = edit(shootRow);
         wantEdit.setHint("예: 손으로 나무를 다듬는 장면, 완성품을 보여 주는 장면");
         wantEdit.setText(prefs.getString("want", ""));
+        sw(shootRow, "📤 자동 촬영 클립을 구글 드라이브에 올리기 (쇼츠 재료)", "autoUpload", true);
+        uploadStatus = text("", 12, SUB, false);
+        shootRow.addView(uploadStatus);
         shootRow.addView(label("자동 촬영 클립 길이"));
         String[] lens = {"5초", "7초", "10초", "15초"};
         chips(shootRow, lens, 4, prefs.getInt("clipIdx", 1), i -> prefs.edit().putInt("clipIdx", i).apply());
@@ -340,7 +345,7 @@ public class AiCamActivity extends Activity {
         logView = text("", 12, SUB, false);
         logView.setTextIsSelectable(true);
         lg.addView(logView);
-        TextView ver = text("쟁부리 AI 캠 1.1 · 개인이 만든 무료 앱 · AI 대답은 틀릴 수 있어요", 11, SUB, false);
+        TextView ver = text("쟁부리 AI 캠 1.2 · 개인이 만든 무료 앱 · AI 대답은 틀릴 수 있어요", 11, SUB, false);
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0, dp(12), 0, 0);
         col.addView(ver);
@@ -619,8 +624,14 @@ public class AiCamActivity extends Activity {
                     lastWhy = scene;
                     final CountDownLatchHolder done = new CountDownLatchHolder();
                     log("🤖 " + score + "점 · " + scene + " → " + sec + "초 촬영!");
-                    cam.startRecording(this, "AI캠_자동촬영", "auto_" + stamp(), true, (uri, err) -> {
-                        if (err == null) { clips++; session.add("자동 촬영 클립: " + scene); runOnUiThread(() -> answer.setText("🤖 자동 촬영 클립 " + clips + "개 저장됨\n마지막: " + scene)); }
+                    final String name = "aicam_auto_" + stamp();
+                    final int sc = score;
+                    cam.startRecording(this, "AI캠_자동촬영", name, true, 5_000_000, (uri, err) -> {
+                        if (err == null) {
+                            clips++; session.add("자동 촬영 클립: " + scene);
+                            runOnUiThread(() -> answer.setText("🤖 자동 촬영 클립 " + clips + "개 저장됨\n마지막: " + scene));
+                            uploadClip(uri, name, sc, scene, want);
+                        }
                         else log(err);
                         done.latch.countDown();
                     });
@@ -634,6 +645,39 @@ public class AiCamActivity extends Activity {
                 }
             }
         }).start();
+    }
+
+    /** 클립 + 장면 메모를 드라이브로 (쇼츠 만들 때 Claude가 읽을 수 있게) */
+    private void uploadClip(android.net.Uri uri, String name, int score, String scene, String want) {
+        if (!prefs.getBoolean("autoUpload", true) || uri == null) return;
+        String url = prefs.getString("uploadUrl", "").trim(), k = prefs.getString("uploadKey", "").trim();
+        if (url.isEmpty()) { log("📤 드라이브 업로드 설정이 없어서 폰에만 저장했어요"); return; }
+        uploadPool.submit(() -> {
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                try {
+                    byte[] data;
+                    try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                        byte[] b = new byte[65536]; int n;
+                        while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+                        data = bo.toByteArray();
+                    }
+                    if (data.length > 30 * 1024 * 1024) { log("📤 클립이 너무 커서(30MB↑) 드라이브엔 안 올렸어요"); return; }
+                    Uploader.upload(url, k, name + ".mp4", "video/mp4", data, null);
+                    String note = "시각: " + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA).format(new Date())
+                            + "\n앱: 쟁부리 AI 캠 자동 촬영\n점수: " + score + "/10\n장면: " + scene
+                            + (want.isEmpty() ? "" : "\n찍고 싶었던 장면: " + want) + "\n크기: " + (data.length / 1024) + "KB\n";
+                    Uploader.upload(url, k, name + ".txt", null, null, note);
+                    uploaded++;
+                    log("📤 드라이브에 올림: " + name + " (" + data.length / 1024 + "KB)");
+                    runOnUiThread(this::updateKey);
+                    return;
+                } catch (Exception e) {
+                    log("📤 업로드 실패 (" + attempt + "/3): " + e.getMessage());
+                    try { Thread.sleep(attempt * 5000L); } catch (InterruptedException ignored) { }
+                }
+            }
+        });
     }
 
     static class CountDownLatchHolder { final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1); }
@@ -693,6 +737,9 @@ public class AiCamActivity extends Activity {
     }
 
     private void updateKey() {
+        if (uploadStatus != null) uploadStatus.setText(prefs.getString("uploadUrl", "").isEmpty()
+                ? "드라이브 업로드 설정이 없어요 (안경 앱에 업로드 주소를 넣고 '안경 앱 키'를 눌러 주세요)"
+                : "드라이브 '안경 촬영/오늘 날짜' 폴더로 올라가요" + (uploaded > 0 ? " · 오늘 " + uploaded + "개 올림" : ""));
         String k = key();
         if (k.isEmpty()) { keyStatus.setText("❌ API 키가 없어요"); keyStatus.setTextColor(RED); return; }
         keyStatus.setText("🔑 키: " + (k.length() > 10 ? k.substring(0, 5) + "…" + k.substring(k.length() - 4) : k));
@@ -704,6 +751,8 @@ public class AiCamActivity extends Activity {
             if (c != null && c.moveToFirst() && c.getString(0) != null && !c.getString(0).trim().isEmpty()) {
                 String k = c.getString(0).trim(), m = c.getString(1);
                 SharedPreferences.Editor e = prefs.edit().putString("key", k);
+                if (c.getColumnCount() >= 5 && c.getString(3) != null && !c.getString(3).isEmpty())
+                    e.putString("uploadUrl", c.getString(3)).putString("uploadKey", c.getString(4));
                 if (m != null && m.contains("gemini")) e.putString("model", m.trim());
                 e.apply();
                 if (keyEdit != null) { keyEdit.setText(k); if (m != null && m.contains("gemini")) modelEdit.setText(m.trim()); }

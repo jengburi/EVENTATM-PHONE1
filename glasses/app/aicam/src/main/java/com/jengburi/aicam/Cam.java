@@ -99,14 +99,17 @@ public class Cam {
     public interface RecDone { void done(android.net.Uri uri, String err); }
 
     /** 웹캠 영상 녹화 시작 (갤러리 Movies/폴더 에 저장, 마이크 소리 포함) */
-    public void startRecording(android.content.Context ctx, String folder, String name, boolean audio, RecDone cb) {
+    public void startRecording(android.content.Context ctx, String folder, String name, boolean audio, RecDone cb) { startRecording(ctx, folder, name, audio, 0, cb); }
+
+    /** bitRate 0 = 화질에 맞게 자동, 그 외 = 지정 (자동 촬영 클립은 드라이브에 올리기 좋게 작게) */
+    public void startRecording(android.content.Context ctx, String folder, String name, boolean audio, int bitRate, RecDone cb) {
         h.post(() -> {
             if (helper == null || !opened || recording) { cb.done(null, "웹캠이 아직 준비 안 됐어요"); return; }
             try {
                 com.herohan.uvcapp.VideoCaptureConfig vc = helper.getVideoCaptureConfig();
                 if (vc != null) {
                     vc.setAudioCaptureEnable(audio);
-                    vc.setBitRate(dims[0] >= 3000 ? 40_000_000 : dims[0] >= 1900 ? 16_000_000 : 8_000_000);
+                    vc.setBitRate(bitRate > 0 ? bitRate : dims[0] >= 3000 ? 40_000_000 : dims[0] >= 1900 ? 16_000_000 : 8_000_000);
                     helper.setVideoCaptureConfig(vc);
                 }
                 android.content.ContentValues v = new android.content.ContentValues();
