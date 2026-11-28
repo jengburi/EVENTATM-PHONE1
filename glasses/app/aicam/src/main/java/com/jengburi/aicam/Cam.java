@@ -21,7 +21,7 @@ import java.util.List;
  * USB 웹캠(UVC)을 계속 켜 두고 화면에 보여 주면서, 가장 최근 장면을 JPEG 로 꺼내 준다.
  * (쟁부리 AI 안경 앱에서 실제로 잘 되던 '카메라 도우미' 방식)
  */
-public class Cam {
+public class Cam implements CameraSource {
     public interface Listener { void onState(String s, boolean ok); }
 
     private final LogSink log;
@@ -89,6 +89,7 @@ public class Cam {
 
     /** 화질: 0 = 빠름(720p), 1 = 고화질(1080p), 2 = 최고(4K, 지원 시) — 바꾸면 다시 시작해야 적용 */
     public volatile int quality = 0;
+    public void setQuality(int q) { quality = q; }
     public int width() { return dims[0]; }
     public int height() { return dims[1]; }
 

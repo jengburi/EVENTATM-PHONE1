@@ -55,7 +55,9 @@ public class AiCamActivity extends Activity {
     final List<Mode> modes = new ArrayList<>();
     private Mode mode;
     private SharedPreferences prefs;
-    private Cam cam;
+    private CameraSource cam;
+    private android.view.Surface curSurface;
+    static final String[] CAMS = {"🔌 USB 웹캠", "📱 폰 뒤 카메라", "🤳 폰 앞 카메라"};
     private TextToSpeech tts;
     private boolean ttsReady;
     private volatile boolean busy, watching, checking;
@@ -156,7 +158,7 @@ public class AiCamActivity extends Activity {
         defineModes();
         mode = modes.get(Math.min(prefs.getInt("mode", 0), modes.size() - 1));
         tts = new TextToSpeech(this, s -> { if (s == TextToSpeech.SUCCESS) { tts.setLanguage(Locale.KOREAN); ttsReady = true; } });
-        cam = new Cam(this::log, (s, ok) -> runOnUiThread(() -> { status.setText(s); status.setTextColor(ok ? GREEN : SUB); }));
+        cam = makeCam(prefs.getInt("camSrc", 0));
         buildUi();
         selectMode(mode);
         List<String> need = new ArrayList<>();
@@ -205,9 +207,9 @@ public class AiCamActivity extends Activity {
         pv.setClipToOutline(true);
         SurfaceView surf = new SurfaceView(this);
         surf.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(SurfaceHolder h) { cam.setSurface(h.getSurface()); }
+            @Override public void surfaceCreated(SurfaceHolder h) { curSurface = h.getSurface(); cam.setSurface(curSurface); }
             @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int hh) { }
-            @Override public void surfaceDestroyed(SurfaceHolder h) { cam.setSurface(null); }
+            @Override public void surfaceDestroyed(SurfaceHolder h) { curSurface = null; cam.setSurface(null); }
         });
         pv.addView(surf, new FrameLayout.LayoutParams(-1, -1));
         int w = getResources().getDisplayMetrics().widthPixels - dp(32);
@@ -331,10 +333,11 @@ public class AiCamActivity extends Activity {
         st.addView(label("모델"));
         modelEdit = edit(st);
         modelEdit.setText(prefs.getString("model", "gemini-3.8-flash, gemini-flash-lite-latest"));
+        st.addView(label("카메라 고르기 (웹캠이 없으면 폰 카메라로)"));
+        chips(st, CAMS, 3, prefs.getInt("camSrc", 0), i -> { prefs.edit().putInt("camSrc", i).apply(); switchCam(i); });
         st.addView(label("웹캠 화질 (사진·녹화) — 바꾸면 웹캠을 다시 연결해요"));
         String[] qs = {"빠름 720p", "고화질 1080p", "최고 4K"};
-        cam.quality = prefs.getInt("quality", 0);
-        chips(st, qs, 3, cam.quality, i -> { prefs.edit().putInt("quality", i).apply(); cam.quality = i; cam.stop(); cam.start(); toast("화질을 바꿨어요. 웹캠 화면이 다시 켜질 때까지 잠깐 기다려 주세요"); });
+        chips(st, qs, 3, prefs.getInt("quality", 0), i -> { prefs.edit().putInt("quality", i).apply(); switchCam(prefs.getInt("camSrc", 0)); toast("화질을 바꿨어요. 화면이 다시 켜질 때까지 잠깐 기다려 주세요"); });
         st.addView(label("과외 학생 수준"));
         chips(st, LEVELS, 3, prefs.getInt("level", 2), i -> prefs.edit().putInt("level", i).apply());
         sw(st, "과외: 질문하면 정답까지 바로 알려주기", "giveAnswer", false);
@@ -345,7 +348,7 @@ public class AiCamActivity extends Activity {
         logView = text("", 12, SUB, false);
         logView.setTextIsSelectable(true);
         lg.addView(logView);
-        TextView ver = text("쟁부리 AI 캠 1.2 · 개인이 만든 무료 앱 · AI 대답은 틀릴 수 있어요", 11, SUB, false);
+        TextView ver = text("쟁부리 AI 캠 1.3 · 개인이 만든 무료 앱 · AI 대답은 틀릴 수 있어요", 11, SUB, false);
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0, dp(12), 0, 0);
         col.addView(ver);
@@ -563,6 +566,26 @@ public class AiCamActivity extends Activity {
         String a = Gemini.askWithRetry(key(), models(), "다음은 오늘 AI 캠으로 한 일 기록이야 (" + mins + "분).\n" + sb
                 + "\n한 일, 잘한 점, 다음에 할 것을 5문장 이내로 정리해 줘. 블로그나 리포트로 쓸 수 있게. 마크다운 없이.", null, null, this::log).trim();
         return "📝 오늘 기록 (" + new SimpleDateFormat("M월 d일", Locale.KOREA).format(new Date()) + ", " + mins + "분)\n" + a;
+    }
+
+    private CameraSource makeCam(int src) {
+        Cam.Listener l = (s, ok) -> runOnUiThread(() -> { status.setText(s); status.setTextColor(ok ? GREEN : SUB); });
+        CameraSource c = src == 0 ? new Cam(this::log, l) : new PhoneCam(this, src == 2, this::log, l);
+        c.setQuality(prefs.getInt("quality", 0));
+        return c;
+    }
+
+    /** 카메라 바꾸기 (웹캠 ↔ 폰 뒤 ↔ 폰 앞) */
+    private void switchCam(int src) {
+        stopLoops();
+        if (live != null) live.running = false;
+        cam.stop();
+        cam = makeCam(src);
+        status.setText(src == 0 ? "웹캠을 꽂아 주세요 (USB-C / OTG)" : "폰 카메라 켜는 중…");
+        status.setTextColor(SUB);
+        if (curSurface != null) cam.setSurface(curSurface);
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) cam.start();
+        log("카메라: " + CAMS[src]);
     }
 
     private String stamp() { return new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.KOREA).format(new Date()); }

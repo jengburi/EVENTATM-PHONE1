@@ -35,7 +35,7 @@ public class LiveSession {
 
     private final Context ctx;
     private final SharedPreferences prefs;
-    private final Cam cam;
+    private final CameraSource cam;
     private final LogSink log;
     private final Ui ui;
     public volatile boolean running;
@@ -45,7 +45,7 @@ public class LiveSession {
     private boolean audioOut;
     private final StringBuilder teacher = new StringBuilder(), student = new StringBuilder();
 
-    public LiveSession(Context ctx, SharedPreferences prefs, Cam cam, LogSink log, Ui ui) {
+    public LiveSession(Context ctx, SharedPreferences prefs, CameraSource cam, LogSink log, Ui ui) {
         this.ctx = ctx; this.prefs = prefs; this.cam = cam; this.log = log; this.ui = ui;
     }
 
