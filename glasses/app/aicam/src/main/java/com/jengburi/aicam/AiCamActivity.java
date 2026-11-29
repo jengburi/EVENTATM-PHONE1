@@ -168,8 +168,109 @@ public class AiCamActivity extends Activity {
         if (!need.isEmpty()) requestPermissions(need.toArray(new String[0]), 1);
     }
 
+    // ---------- 삼성 카메라로 찍고 가져와서 하이라이트 ----------
+    private long sysCamSince;
+    private boolean hlBusy;
+
+    private void launchSystemCamera() {
+        if (key().isEmpty()) { toast("먼저 API 키를 넣어 주세요"); return; }
+        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.READ_MEDIA_VIDEO") != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{"android.permission.READ_MEDIA_VIDEO"}, 7);
+            toast("찍은 영상을 가져오려면 '동영상' 접근을 허용해 주세요. 허용 후 다시 눌러 주세요");
+            return;
+        }
+        try {
+            cam.stop(); // 삼성 카메라가 카메라를 쓸 수 있게 잠시 놓아 줌
+            sysCamSince = System.currentTimeMillis();
+            startActivity(new android.content.Intent(android.provider.MediaStore.INTENT_ACTION_VIDEO_CAMERA));
+            log("🎬 삼성 카메라를 열었어요. 동영상 4K 60으로 찍고 이 앱으로 돌아오세요");
+        } catch (Exception e) { sysCamSince = 0; toast("카메라 앱을 열지 못했어요"); }
+    }
+
+    private void pickVideo() {
+        if (key().isEmpty()) { toast("먼저 API 키를 넣어 주세요"); return; }
+        android.content.Intent i;
+        if (android.os.Build.VERSION.SDK_INT >= 33) { i = new android.content.Intent(android.provider.MediaStore.ACTION_PICK_IMAGES); i.setType("video/*"); }
+        else { i = new android.content.Intent(android.content.Intent.ACTION_GET_CONTENT); i.setType("video/*"); }
+        try { startActivityForResult(i, 42); } catch (Exception e) { toast("영상 고르기를 열지 못했어요"); }
+    }
+
+    @Override protected void onActivityResult(int rc, int res, android.content.Intent data) {
+        super.onActivityResult(rc, res, data);
+        if (rc == 42 && res == RESULT_OK && data != null && data.getData() != null) processVideo(data.getData());
+    }
+
+    /** 삼성 카메라에서 돌아왔을 때: 그 사이에 새로 찍힌 영상 찾기 */
+    private void checkNewSystemVideo() {
+        long since = sysCamSince;
+        sysCamSince = 0;
+        new Thread(() -> {
+            android.net.Uri found = null;
+            String[] proj = {android.provider.MediaStore.Video.Media._ID, android.provider.MediaStore.Video.Media.DATE_ADDED};
+            String sel = android.provider.MediaStore.Video.Media.DATE_ADDED + ">=?";
+            String[] args = {String.valueOf(since / 1000 - 5)};
+            try (android.database.Cursor c = getContentResolver().query(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, proj, sel, args,
+                    android.provider.MediaStore.Video.Media.DATE_ADDED + " DESC")) {
+                while (c != null && c.moveToNext()) {
+                    android.net.Uri u = android.content.ContentUris.withAppendedId(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, c.getLong(0));
+                    if (!u.toString().contains("aicam")) { found = u; break; }
+                }
+            } catch (Exception e) { log("새 영상 찾기 실패: " + e.getMessage()); }
+            final android.net.Uri u = found;
+            runOnUiThread(() -> {
+                if (u == null) { log("🎬 새로 찍힌 영상이 없어요 (안 찍었거나, 동영상 접근 허용이 필요해요)"); return; }
+                Highlights.Info inf = Highlights.info(this, u);
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle("방금 찍은 영상")
+                        .setMessage(Highlights.mmss(inf.durMs) + " · " + inf.w + "×" + inf.h + (inf.fps.isEmpty() ? "" : " · " + inf.fps + "fps") + "\n\nAI가 좋은 장면을 골라 " + CLIP_SEC[prefs.getInt("clipIdx", 1)] + "초 클립으로 잘라 드릴까요?")
+                        .setPositiveButton("자르기", (d, w) -> processVideo(u))
+                        .setNegativeButton("나중에", null)
+                        .show();
+            });
+        }).start();
+    }
+
+    private void processVideo(android.net.Uri uri) {
+        if (hlBusy) { toast("이미 처리 중이에요"); return; }
+        saveKey();
+        if (key().isEmpty()) { toast("먼저 API 키를 넣어 주세요"); return; }
+        hlBusy = true;
+        final int sec = CLIP_SEC[prefs.getInt("clipIdx", 1)];
+        final int max = new int[]{1, 3, 5}[prefs.getInt("hlIdx", 1)];
+        final String want = wantEdit.getText().toString().trim();
+        answer.setText("🎞 영상 분석 중… (길이에 따라 30초~2분)");
+        new Thread(() -> {
+            try {
+                Highlights.Info inf = Highlights.info(this, uri);
+                log("🎞 하이라이트 찾기 시작: " + Highlights.mmss(inf.durMs) + " · " + inf.w + "×" + inf.h + (inf.fps.isEmpty() ? "" : " · " + inf.fps + "fps"));
+                List<Highlights.Pick> picks = Highlights.find(this, uri, sec, max, want,
+                        (p, j) -> Gemini.askWithRetry(key(), models(), p, j, null, this::log), this::log);
+                if (picks.isEmpty()) { runOnUiThread(() -> answer.setText("쓸 만한 장면을 못 찾았어요")); return; }
+                StringBuilder sb = new StringBuilder("✂️ 하이라이트 " + picks.size() + "개 (화질·프레임 그대로, 갤러리 Movies/AI캠_하이라이트)\n");
+                int k = 0;
+                for (Highlights.Pick p : picks) {
+                    k++;
+                    String name = "aicam_hl_" + stamp() + "_" + k;
+                    android.net.Uri out = Highlights.cut(this, uri, p.startUs, p.endUs, "AI캠_하이라이트", name);
+                    String line = k + ". " + Highlights.mmss(p.startUs / 1000) + "~" + Highlights.mmss(p.endUs / 1000) + " · " + p.score + "점 · " + p.scene;
+                    sb.append(line).append('\n');
+                    log("✂️ " + line);
+                    session.add("하이라이트 클립: " + p.scene);
+                    clips++;
+                    uploadClip(out, name, p.score, p.scene, want);
+                }
+                final String msg = sb.toString().trim();
+                runOnUiThread(() -> { answer.setText(msg); toast("✂️ 하이라이트를 저장했어요"); });
+            } catch (Exception e) {
+                log("하이라이트 실패: " + e.getMessage());
+                runOnUiThread(() -> answer.setText("하이라이트 만들기 실패: " + e.getMessage()));
+            } finally { hlBusy = false; }
+        }).start();
+    }
+
     @Override protected void onResume() {
         super.onResume();
+        if (sysCamSince > 0) checkNewSystemVideo();
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) cam.start();
         if (key().isEmpty() || prefs.getString("uploadUrl", "").isEmpty()) importKey(false);
         updateKey();
@@ -283,6 +384,13 @@ public class AiCamActivity extends Activity {
         shootRow.addView(label("자동 촬영 클립 길이"));
         String[] lens = {"5초", "7초", "10초", "15초"};
         chips(shootRow, lens, 4, prefs.getInt("clipIdx", 1), i -> prefs.edit().putInt("clipIdx", i).apply());
+        shootRow.addView(label("📱 삼성 카메라로 4K 60 찍고 → AI가 하이라이트 자르기 (찍은 뒤 처리)"));
+        LinearLayout s2 = row(shootRow);
+        tile(s2, "🎬", "삼성 카메라로 찍기", "4K 60 그대로 · 돌아오면 AI가 자르기", ACC).setOnClickListener(v -> launchSystemCamera());
+        tile(s2, "📂", "영상 골라서 처리", "갤러리 영상에서 하이라이트", BLUE).setOnClickListener(v -> pickVideo());
+        shootRow.addView(label("하이라이트 개수"));
+        String[] hl = {"1개", "3개", "5개"};
+        chips(shootRow, hl, 3, prefs.getInt("hlIdx", 1), i -> prefs.edit().putInt("hlIdx", i).apply());
 
         // 과외 전용 버튼
         tutorRow = new LinearLayout(this);
