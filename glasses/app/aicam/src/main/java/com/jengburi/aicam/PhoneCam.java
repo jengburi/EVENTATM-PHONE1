@@ -165,10 +165,14 @@ public class PhoneCam implements CameraSource {
         if (ranges != null) for (android.util.Range<Integer> r : ranges) if (r.getLower() == 60 && r.getUpper() == 60) { has60 = true; recRange = r; }
         if (!has60 && ranges != null) for (android.util.Range<Integer> r : ranges) if (r.getUpper() == 60) { has60 = true; recRange = r; }
         Size k4 = null, fhd = null;
+        StringBuilder fr = new StringBuilder();
+        if (ranges != null) for (android.util.Range<Integer> r : ranges) fr.append(r.getLower()).append('-').append(r.getUpper()).append(' ');
+        log.log("이 카메라가 다른 앱에 허락한 프레임 범위: " + fr.toString().trim());
         for (Size z : all) {
             if (z.getWidth() == 3840 && z.getHeight() == 2160) k4 = z;
             if (z.getWidth() == 1920 && z.getHeight() == 1080) fhd = z;
         }
+        if (k4 != null) { long d = map.getOutputMinFrameDuration(MediaRecorder.class, k4); log.log("4K 녹화 최고 속도(폰이 알려준 값): " + (d > 0 ? Math.round(1e9 / d) : 0) + "fps"); }
         if (k4 != null && has60 && map.getOutputMinFrameDuration(MediaRecorder.class, k4) <= 16_700_000L) { recSize = k4; recFps = 60; }
         else if (k4 != null) { recSize = k4; recFps = 30; recRange = null; log.log("이 카메라는 4K 60프레임 녹화가 안 돼서 4K 30프레임으로 할게요"); }
         else if (fhd != null && has60 && map.getOutputMinFrameDuration(MediaRecorder.class, fhd) <= 16_700_000L) { recSize = fhd; recFps = 60; log.log("4K가 없어서 1080p 60프레임으로 할게요"); }
