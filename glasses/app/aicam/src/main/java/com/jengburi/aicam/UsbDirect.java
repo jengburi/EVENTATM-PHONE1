@@ -182,7 +182,7 @@ public class UsbDirect {
         drawH = new android.os.Handler(drawer.getLooper());
 
         // 읽기 요청을 여러 개 미리 걸어 두고(파이프라인), 끝난 것부터 처리하고 다시 건다 → 쉬는 틈 없이 계속 받음
-        final int N = 24, SZ = 16384;
+        final int N = 8, SZ = 16384; // 너무 많이 미리 걸면 화면이 늦게 나옴(렉) → 8개
         android.hardware.usb.UsbRequest[] reqs = new android.hardware.usb.UsbRequest[N];
         java.nio.ByteBuffer[] bufs = new java.nio.ByteBuffer[N];
         boolean async = true;
@@ -280,16 +280,29 @@ public class UsbDirect {
         if (drawing.compareAndSet(false, true)) drawH.post(() -> { try { draw(); } finally { drawing.set(false); } });
     }
 
+    private Bitmap reuse;
+    private int viewW = 1080;
+
     private void draw() {
         Surface s = surface;
         byte[] f = jpeg;
         if (s == null || f == null) return;
         try {
             BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inSampleSize = w >= 3000 ? 4 : w >= 1900 ? 2 : 1;
-            Bitmap b = BitmapFactory.decodeByteArray(f, 0, f.length, o);
+            int sw = Math.max(1, viewW);
+            int ss = 1;
+            while (w / (ss * 2) >= sw && ss < 8) ss *= 2; // 미리보기 크기에 맞게 작게 풀기 (빠름)
+            o.inSampleSize = ss;
+            o.inMutable = true;
+            if (reuse != null && !reuse.isRecycled()) o.inBitmap = reuse;
+            Bitmap b;
+            try { b = BitmapFactory.decodeByteArray(f, 0, f.length, o); }
+            catch (IllegalArgumentException e) { o.inBitmap = null; b = BitmapFactory.decodeByteArray(f, 0, f.length, o); }
             if (b == null) return;
-            Canvas c = s.lockCanvas(null);
+            reuse = b;
+            Canvas c;
+            try { c = s.lockHardwareCanvas(); } catch (Throwable t) { c = s.lockCanvas(null); }
+            viewW = c.getWidth();
             try {
                 c.drawColor(Color.BLACK);
                 float sc = Math.min(c.getWidth() / (float) b.getWidth(), c.getHeight() / (float) b.getHeight());
@@ -297,7 +310,6 @@ public class UsbDirect {
                 int x = (c.getWidth() - dw) / 2, y = (c.getHeight() - dh) / 2;
                 c.drawBitmap(b, null, new Rect(x, y, x + dw, y + dh), null);
             } finally { s.unlockCanvasAndPost(c); }
-            b.recycle();
         } catch (Throwable ignored) { }
     }
 
