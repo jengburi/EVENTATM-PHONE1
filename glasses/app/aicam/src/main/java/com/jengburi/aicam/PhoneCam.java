@@ -49,7 +49,13 @@ public class PhoneCam implements CameraSource {
     private CameraCaptureSession ses;
     private ImageReader reader;
     private Surface preview;
-    private Size size;
+    private Size size;           // AI·미리보기용 (작게, 빠르게)
+    private Size recSize;        // 녹화용 (4K 우선)
+    private int recFps = 30;     // 녹화 프레임 (60 우선)
+    private android.util.Range<Integer> recRange;
+    private ImageReader jpegReader; // 고화질 사진용
+    private boolean jpegOk = true;
+    private Cam.RecDone photoCb;
     private int sensorRot = 90;
     private volatile byte[] latest;
     private long lastGrab;
@@ -93,6 +99,20 @@ public class PhoneCam implements CameraSource {
             sensorRot = so == null ? 90 : so;
             StreamConfigurationMap map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             size = pick(map.getOutputSizes(ImageFormat.YUV_420_888));
+            pickRecording(ch, map);
+            Size jp = null;
+            for (Size z : map.getOutputSizes(ImageFormat.JPEG)) if (jp == null || (long) z.getWidth() * z.getHeight() > (long) jp.getWidth() * jp.getHeight()) jp = z;
+            jpegReader = ImageReader.newInstance(jp.getWidth(), jp.getHeight(), ImageFormat.JPEG, 2);
+            jpegReader.setOnImageAvailableListener(r -> {
+                Image img = r.acquireNextImage();
+                if (img == null) return;
+                try {
+                    ByteBuffer b = img.getPlanes()[0].getBuffer();
+                    byte[] j = new byte[b.remaining()];
+                    b.get(j);
+                    savePhoto(j);
+                } finally { img.close(); }
+            }, h);
             reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 3);
             reader.setOnImageAvailableListener(r -> {
                 Image img = null;
@@ -108,7 +128,7 @@ public class PhoneCam implements CameraSource {
                 @Override public void onOpened(CameraDevice d) {
                     dev = d;
                     session(false);
-                    listener.onState("📱 폰 " + (front ? "앞" : "뒤") + " 카메라 " + width() + "×" + height(), true);
+                    listener.onState("📱 폰 " + (front ? "앞" : "뒤") + " 카메라 · 녹화 " + recLabel(), true);
                 }
                 @Override public void onDisconnected(CameraDevice d) { d.close(); dev = null; listener.onState("폰 카메라 연결이 끊겼어요", false); }
                 @Override public void onError(CameraDevice d, int e) { d.close(); dev = null; listener.onState("폰 카메라 오류 " + e + " (다른 앱이 카메라를 쓰는 중일 수 있어요)", false); }
@@ -118,12 +138,34 @@ public class PhoneCam implements CameraSource {
 
     /** 화질 설정에 맞는 크기 (빠름 720p / 고화질 1080p / 최고 4K) */
     private Size pick(Size[] all) {
-        int[][] want = quality == 2 ? new int[][]{{3840, 2160}, {2560, 1440}, {1920, 1080}} : quality == 1 ? new int[][]{{1920, 1080}, {1280, 720}} : new int[][]{{1280, 720}, {1920, 1080}};
+        int[][] want = {{1280, 720}, {1920, 1080}, {960, 540}};
         for (int[] w : want) for (Size s : all) if (s.getWidth() == w[0] && s.getHeight() == w[1]) return s;
         Size best = all[0];
         for (Size s : all) if ((long) s.getWidth() * s.getHeight() <= 1920L * 1080 && (long) s.getWidth() * s.getHeight() > (long) best.getWidth() * best.getHeight()) best = s;
         return best;
     }
+
+    /** 녹화는 4K 60프레임 우선 → 4K 30 → 1080p 60 순서로, 이 폰이 되는 것 중 가장 좋은 것 */
+    private void pickRecording(CameraCharacteristics ch, StreamConfigurationMap map) {
+        Size[] all = map.getOutputSizes(MediaRecorder.class);
+        android.util.Range<Integer>[] ranges = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        boolean has60 = false;
+        if (ranges != null) for (android.util.Range<Integer> r : ranges) if (r.getLower() == 60 && r.getUpper() == 60) { has60 = true; recRange = r; }
+        if (!has60 && ranges != null) for (android.util.Range<Integer> r : ranges) if (r.getUpper() == 60) { has60 = true; recRange = r; }
+        Size k4 = null, fhd = null;
+        for (Size z : all) {
+            if (z.getWidth() == 3840 && z.getHeight() == 2160) k4 = z;
+            if (z.getWidth() == 1920 && z.getHeight() == 1080) fhd = z;
+        }
+        if (k4 != null && has60 && map.getOutputMinFrameDuration(MediaRecorder.class, k4) <= 16_700_000L) { recSize = k4; recFps = 60; }
+        else if (k4 != null) { recSize = k4; recFps = 30; recRange = null; log.log("이 카메라는 4K 60프레임 녹화가 안 돼서 4K 30프레임으로 할게요"); }
+        else if (fhd != null && has60 && map.getOutputMinFrameDuration(MediaRecorder.class, fhd) <= 16_700_000L) { recSize = fhd; recFps = 60; log.log("4K가 없어서 1080p 60프레임으로 할게요"); }
+        else { recSize = fhd != null ? fhd : size; recFps = 30; recRange = null; }
+    }
+
+    private String recLabel() { return recSize == null ? "" : (recSize.getWidth() >= 3840 ? "4K" : recSize.getHeight() + "p") + " " + recFps + "fps"; }
+
+    private boolean smallRec; // 자동 촬영 클립(드라이브용)은 작게
 
     /** 미리보기 + AI용 사진 (+ 녹화) 출력으로 세션 다시 만들기 */
     private void session(boolean withRecorder) {
@@ -134,18 +176,21 @@ public class PhoneCam implements CameraSource {
             outs.add(reader.getSurface());
             if (preview != null && preview.isValid()) outs.add(preview);
             if (withRecorder && rec != null) outs.add(rec.getSurface());
+            final boolean useJpeg = !withRecorder && jpegOk && jpegReader != null;
+            if (useJpeg) outs.add(jpegReader.getSurface());
             dev.createCaptureSession(outs, new CameraCaptureSession.StateCallback() {
                 @Override public void onConfigured(CameraCaptureSession s) {
                     ses = s;
                     try {
                         CaptureRequest.Builder b = dev.createCaptureRequest(withRecorder ? CameraDevice.TEMPLATE_RECORD : CameraDevice.TEMPLATE_PREVIEW);
-                        for (Surface o : outs) b.addTarget(o);
+                        for (Surface o : outs) if (!(useJpeg && o == jpegReader.getSurface())) b.addTarget(o);
+                        if (withRecorder && !smallRec && recRange != null) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, recRange);
                         b.set(CaptureRequest.CONTROL_AF_MODE, withRecorder ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO : CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
                         s.setRepeatingRequest(b.build(), null, h);
                         if (withRecorder && rec != null && !recording) {
                             rec.start();
                             recording = true;
-                            log.log("🔴 폰 카메라 녹화 시작 (" + size.getWidth() + "×" + size.getHeight() + ")");
+                            log.log("🔴 폰 카메라 녹화 시작 (" + (smallRec ? "1080p 30fps 작게" : recLabel()) + ")");
                         }
                     } catch (Exception e) {
                         log.log("카메라 화면 시작 실패: " + e.getMessage());
@@ -153,6 +198,7 @@ public class PhoneCam implements CameraSource {
                     }
                 }
                 @Override public void onConfigureFailed(CameraCaptureSession s) {
+                    if (useJpeg) { jpegOk = false; log.log("고화질 사진 출력은 빼고 다시 설정할게요"); session(false); return; }
                     log.log("카메라 설정 실패");
                     if (withRecorder) finishRecording("이 화질로는 녹화가 안 돼요. 화질을 낮춰 보세요");
                 }
@@ -168,6 +214,8 @@ public class PhoneCam implements CameraSource {
             try { if (ses != null) ses.close(); } catch (Exception ignored) { }
             try { if (dev != null) dev.close(); } catch (Exception ignored) { }
             try { if (reader != null) reader.close(); } catch (Exception ignored) { }
+            try { if (jpegReader != null) jpegReader.close(); } catch (Exception ignored) { }
+            jpegReader = null;
             ses = null; dev = null; reader = null; latest = null;
         });
     }
@@ -210,6 +258,41 @@ public class PhoneCam implements CameraSource {
         } catch (Exception e) { return full; }
     }
 
+    /** 고화질 사진 (카메라 최대 해상도). 안 되면 미리보기 사진으로 */
+    public void takePhoto(Cam.RecDone cb) {
+        h.post(() -> {
+            if (dev == null || ses == null || recording || !jpegOk || jpegReader == null) {
+                byte[] j = snapshot(95);
+                if (j == null) { cb.done(null, "카메라 화면이 아직 없어요"); return; }
+                photoCb = cb; savePhoto(j); return;
+            }
+            try {
+                photoCb = cb;
+                CaptureRequest.Builder b = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+                b.addTarget(jpegReader.getSurface());
+                b.set(CaptureRequest.JPEG_ORIENTATION, sensorRot);
+                b.set(CaptureRequest.JPEG_QUALITY, (byte) 95);
+                b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                ses.capture(b.build(), null, h);
+            } catch (Exception e) { photoCb = null; cb.done(null, "사진 찍기 실패: " + e.getMessage()); }
+        });
+    }
+
+    private void savePhoto(byte[] jpeg) {
+        Cam.RecDone cb = photoCb;
+        photoCb = null;
+        try {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Images.Media.DISPLAY_NAME, "aicam_" + new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.KOREA).format(new java.util.Date()) + ".jpg");
+            v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+            v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/AI캠");
+            Uri u = ctx.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+            if (u != null) try (java.io.OutputStream o = ctx.getContentResolver().openOutputStream(u)) { o.write(jpeg); }
+            log.log("📸 고화질 사진 저장 (" + jpeg.length / 1024 + "KB) → 갤러리 Pictures/AI캠");
+            if (cb != null) cb.done(u, null);
+        } catch (Exception e) { if (cb != null) cb.done(null, "사진 저장 실패: " + e.getMessage()); }
+    }
+
     static byte[] toNv21(Image img) {
         int w = img.getWidth(), hh = img.getHeight();
         byte[] out = new byte[w * hh * 3 / 2];
@@ -247,12 +330,17 @@ public class PhoneCam implements CameraSource {
                 rec.setVideoSource(MediaRecorder.VideoSource.SURFACE);
                 rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
                 rec.setOutputFile(recFd.getFileDescriptor());
-                rec.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+                smallRec = bitRate > 0;
+                Size rs = smallRec ? (recSize != null && recSize.getWidth() > 1920 ? new Size(1920, 1080) : (recSize != null ? recSize : size)) : (recSize != null ? recSize : size);
+                int fps = smallRec ? 30 : recFps;
+                boolean hevc = !smallRec && rs.getWidth() >= 3840;
+                rec.setVideoEncoder(hevc ? MediaRecorder.VideoEncoder.HEVC : MediaRecorder.VideoEncoder.H264);
                 if (audio) { rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC); rec.setAudioEncodingBitRate(128000); rec.setAudioSamplingRate(44100); }
-                rec.setVideoSize(size.getWidth(), size.getHeight());
-                rec.setVideoFrameRate(30);
-                int px = size.getWidth() * size.getHeight();
-                rec.setVideoEncodingBitRate(bitRate > 0 ? bitRate : px >= 3840 * 2160 ? 40_000_000 : px >= 1920 * 1080 ? 16_000_000 : 8_000_000);
+                rec.setVideoSize(rs.getWidth(), rs.getHeight());
+                rec.setVideoFrameRate(fps);
+                rec.setCaptureRate(fps);
+                int px = rs.getWidth() * rs.getHeight();
+                rec.setVideoEncodingBitRate(bitRate > 0 ? bitRate : px >= 3840 * 2160 ? (fps >= 60 ? 60_000_000 : 40_000_000) : px >= 1920 * 1080 ? (fps >= 60 ? 24_000_000 : 16_000_000) : 8_000_000);
                 rec.setOrientationHint(sensorRot);
                 rec.prepare();
                 recCb = cb;

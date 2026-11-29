@@ -335,7 +335,7 @@ public class AiCamActivity extends Activity {
         modelEdit.setText(prefs.getString("model", "gemini-3.8-flash, gemini-flash-lite-latest"));
         st.addView(label("카메라 고르기 (웹캠이 없으면 폰 카메라로)"));
         chips(st, CAMS, 3, prefs.getInt("camSrc", 0), i -> { prefs.edit().putInt("camSrc", i).apply(); switchCam(i); });
-        st.addView(label("웹캠 화질 (사진·녹화) — 바꾸면 웹캠을 다시 연결해요"));
+        st.addView(label("USB 웹캠 화질 (폰 카메라는 녹화 4K 60프레임 · 고화질 사진 자동)"));
         String[] qs = {"빠름 720p", "고화질 1080p", "최고 4K"};
         chips(st, qs, 3, prefs.getInt("quality", 0), i -> { prefs.edit().putInt("quality", i).apply(); switchCam(prefs.getInt("camSrc", 0)); toast("화질을 바꿨어요. 화면이 다시 켜질 때까지 잠깐 기다려 주세요"); });
         st.addView(label("과외 학생 수준"));
@@ -348,7 +348,7 @@ public class AiCamActivity extends Activity {
         logView = text("", 12, SUB, false);
         logView.setTextIsSelectable(true);
         lg.addView(logView);
-        TextView ver = text("쟁부리 AI 캠 1.3 · 개인이 만든 무료 앱 · AI 대답은 틀릴 수 있어요", 11, SUB, false);
+        TextView ver = text("쟁부리 AI 캠 1.4 · 개인이 만든 무료 앱 · AI 대답은 틀릴 수 있어요", 11, SUB, false);
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0, dp(12), 0, 0);
         col.addView(ver);
@@ -592,6 +592,10 @@ public class AiCamActivity extends Activity {
 
     /** 사진 찍기 (지금 화질 그대로) */
     private void takePhoto() {
+        if (cam instanceof PhoneCam) {
+            ((PhoneCam) cam).takePhoto((u, err) -> runOnUiThread(() -> toast(err != null ? err : "📸 고화질 사진을 저장했어요")));
+            return;
+        }
         byte[] j = cam.snapshot(95);
         if (j == null) { toast("웹캠 화면이 아직 없어요"); return; }
         savePhoto(j, "AI캠");
