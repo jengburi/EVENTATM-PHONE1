@@ -57,6 +57,7 @@ public class AiCamActivity extends Activity {
     private SharedPreferences prefs;
     private CameraSource cam;
     private android.view.Surface curSurface;
+    private SurfaceView previewView;
     static final String[] CAMS = {"🔌 USB 웹캠", "📱 폰 뒤 카메라", "🤳 폰 앞 카메라", "🔌 USB 웹캠 (시스템 방식)"};
     private TextToSpeech tts;
     private boolean ttsReady;
@@ -206,6 +207,7 @@ public class AiCamActivity extends Activity {
         pv.setBackground(round(0xFF000000, 18));
         pv.setClipToOutline(true);
         SurfaceView surf = new SurfaceView(this);
+        previewView = surf;
         surf.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(SurfaceHolder h) { curSurface = h.getSurface(); cam.setSurface(curSurface); }
             @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int hh) { }
@@ -583,7 +585,12 @@ public class AiCamActivity extends Activity {
         cam = makeCam(src);
         status.setText(src == 0 || src == 3 ? "웹캠을 꽂아 주세요 (USB-C / OTG)" : "폰 카메라 켜는 중…");
         status.setTextColor(SUB);
-        if (curSurface != null) cam.setSurface(curSurface);
+        // 미리보기 화면을 새로 만든다: 웹캠 직접 연결이 화면을 그리던 상태로는 폰 카메라가 그 화면에 붙지 못한다
+        if (previewView != null) {
+            curSurface = null;
+            previewView.setVisibility(android.view.View.GONE);
+            previewView.postDelayed(() -> previewView.setVisibility(android.view.View.VISIBLE), 150);
+        } else if (curSurface != null) cam.setSurface(curSurface);
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) cam.start();
         log("카메라: " + CAMS[src]);
     }
