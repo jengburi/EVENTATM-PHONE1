@@ -338,7 +338,6 @@ public class PhoneCam implements CameraSource {
                 if (audio) { rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC); rec.setAudioEncodingBitRate(128000); rec.setAudioSamplingRate(44100); }
                 rec.setVideoSize(rs.getWidth(), rs.getHeight());
                 rec.setVideoFrameRate(fps);
-                rec.setCaptureRate(fps);
                 int px = rs.getWidth() * rs.getHeight();
                 rec.setVideoEncodingBitRate(bitRate > 0 ? bitRate : px >= 3840 * 2160 ? (fps >= 60 ? 60_000_000 : 40_000_000) : px >= 1920 * 1080 ? (fps >= 60 ? 24_000_000 : 16_000_000) : 8_000_000);
                 rec.setOrientationHint(sensorRot);
