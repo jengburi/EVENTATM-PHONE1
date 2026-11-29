@@ -115,8 +115,10 @@ public class UsbDirect {
 
         conn = um.openDevice(dev);
         if (conn == null) { state.onState("웹캠을 열 수 없어요 (다른 앱이 쓰는 중?)", false); return; }
-        if (vc != null) conn.claimInterface(vc, true);
-        if (!conn.claimInterface(vs, true)) log.log("직접 연결: 영상 인터페이스 잡기 실패 (계속 시도)");
+        boolean c1 = vc == null || conn.claimInterface(vc, true);
+        boolean c2 = conn.claimInterface(vs, true);
+        log.log("직접 연결: 인터페이스 잡기 제어=" + c1 + " 영상=" + c2 + ", 통로 0x" + Integer.toHexString(ep.getAddress()) + " 묶음크기 " + ep.getMaxPacketSize());
+        clearHalt(ep);
 
         // ---- 설명서(디스크립터) 읽기: UVC 버전, MJPEG 화면 크기 목록 ----
         byte[] raw = conn.getRawDescriptors();
@@ -168,23 +170,45 @@ public class UsbDirect {
         byte[] commit = r2 >= 26 ? got : p;
         int maxPayload = r2 >= 26 ? le32(got, 22) : 0;
         int r3 = conn.controlTransfer(0x21, 0x01, 0x0200, vsId, commit, plen, 1000);
-        log.log("직접 연결: " + pick.w + "×" + pick.h + " 요청 (probe " + r1 + "/" + r2 + ", commit " + r3 + ", 묶음 " + maxPayload + ")");
-        conn.setInterface(vs);
+        int maxFrame = r2 >= 26 ? le32(got, 18) : 0;
+        log.log("직접 연결: " + pick.w + "×" + pick.h + " 요청 (UVC 조건 " + plen + "바이트, probe " + r1 + "/" + r2 + ", commit " + r3 + ", 한 묶음 " + maxPayload + ", 한 장 최대 " + maxFrame + ")");
+        // 주의: bulk 방식은 여기서 SET_INTERFACE 를 보내면 영상이 리셋되는 기기가 있어서 보내지 않는다 (리눅스 드라이버와 같은 방식)
         w = pick.w; h = pick.h;
 
-        int bufLen = maxPayload > 0 && maxPayload <= 4 * 1024 * 1024 ? maxPayload : 512 * 1024;
+        int[] sizes = {maxPayload > 0 && maxPayload <= 2 * 1024 * 1024 ? maxPayload : 512 * 1024, 16384, 512 * 1024};
+        int sizeIdx = 0;
+        int bufLen = sizes[0];
         byte[] buf = new byte[bufLen];
         ByteArrayOutputStream cur = new ByteArrayOutputStream(Math.max(65536, pick.w * pick.h / 4));
-        int lastFid = -1, fails = 0;
+        int lastFid = -1, fails = 0, quick = 0, recovers = 0;
         long started = System.currentTimeMillis(), lastDraw = 0;
         state.onState("직접 연결로 화면 받는 중…", false);
         while (running) {
+            long t0 = System.currentTimeMillis();
             int n = conn.bulkTransfer(ep, buf, bufLen, 1000);
             if (n <= 0) {
-                if (++fails % 5 == 0) log.log("직접 연결: 영상 대기 중… (" + fails + "초)");
-                if (frames == 0 && System.currentTimeMillis() - started > 15000) { state.onState("직접 연결로도 화면이 안 와요. 진행 기록을 캡처해 주세요", false); return; }
+                fails++;
+                boolean instant = System.currentTimeMillis() - t0 < 50;
+                if (instant) quick++;
+                if (fails == 1) log.log("직접 연결: 첫 읽기 결과 " + n + (instant ? " (바로 실패)" : " (시간 초과)") + ", 버퍼 " + bufLen);
+                if (frames == 0 && System.currentTimeMillis() - started > 20000) { log.log("직접 연결: 20초 동안 화면 없음 (실패 " + fails + "번, 바로 실패 " + quick + "번)"); state.onState("직접 연결로도 화면이 안 와요. 진행 기록을 캡처해 주세요", false); return; }
+                if (instant) {
+                    try { Thread.sleep(20); } catch (InterruptedException ignored) { }
+                    if (quick % 25 == 0) { // 계속 바로 실패하면: 버퍼 크기 바꾸고, 통로 막힘 풀고, 조건 다시 보내기
+                        recovers++;
+                        sizeIdx = (sizeIdx + 1) % sizes.length;
+                        bufLen = sizes[sizeIdx];
+                        buf = new byte[bufLen];
+                        conn.releaseInterface(vs);
+                        boolean ok = conn.claimInterface(vs, true);
+                        clearHalt(ep);
+                        int c = conn.controlTransfer(0x21, 0x01, 0x0200, vsId, commit, plen, 1000);
+                        log.log("직접 연결: 복구 시도 " + recovers + " (버퍼 " + bufLen + ", 다시 잡기 " + ok + ", commit " + c + ")");
+                    }
+                } else if (fails % 5 == 0) log.log("직접 연결: 영상 대기 중… (" + fails + "초)");
                 continue;
             }
+            if (frames == 0 && fails > 0) log.log("직접 연결: 영상 데이터 들어오기 시작 (" + n + "바이트)");
             fails = 0;
             int hl = buf[0] & 0xff, info = n > 1 ? buf[1] & 0xff : 0;
             boolean header = hl >= 2 && hl <= 12 && hl <= n && ((info & 0x80) != 0 || hl == 2 || hl == 6 || hl == 12);
@@ -236,6 +260,14 @@ public class UsbDirect {
         System.arraycopy(DHT, 0, out, 2, DHT.length);
         System.arraycopy(f, 2, out, 2 + DHT.length, f.length - 2);
         return out;
+    }
+
+    /** 통로가 막혀(STALL) 있으면 풀어 준다 (CLEAR_FEATURE ENDPOINT_HALT) */
+    private void clearHalt(UsbEndpoint ep) {
+        try {
+            int r = conn.controlTransfer(0x02, 0x01, 0, ep.getAddress(), null, 0, 1000);
+            if (r < 0) log.log("직접 연결: 통로 막힘 풀기 결과 " + r);
+        } catch (Throwable ignored) { }
     }
 
     private static int le32(byte[] b, int o) { return (b[o] & 0xff) | (b[o + 1] & 0xff) << 8 | (b[o + 2] & 0xff) << 16 | (b[o + 3] & 0xff) << 24; }
