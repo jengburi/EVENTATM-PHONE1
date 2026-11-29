@@ -100,7 +100,7 @@ public class PhoneCam implements CameraSource {
             }
             if (id == null && external) {
                 log.log("시스템 방식: 안드로이드가 잡은 USB 카메라가 없어요 (이 폰은 시스템 USB 카메라를 지원하지 않거나, 웹캠이 아직 안 꽂혔어요)");
-                listener.onState("이 폰은 시스템 방식 USB 웹캠을 지원하지 않아요. '🔌 USB 웹캠'으로 써 주세요", false);
+                listener.onState("이 폰이 이 웹캠을 시스템 방식으로 허용하지 않아요 (갤럭시는 일부 웹캠만 허용). '🔌 USB 웹캠'으로 써 주세요", false);
                 return;
             }
             if (id == null) { listener.onState("폰 " + (front ? "앞" : "뒤") + " 카메라를 찾지 못했어요", false); return; }

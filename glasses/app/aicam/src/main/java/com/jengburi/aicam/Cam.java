@@ -60,6 +60,12 @@ public class Cam implements CameraSource {
                         dev = d;
                         try { log.log("전송 방식: " + UsbDirect.describe(d)); } catch (Throwable ignored) { }
                         try { log.log("웹캠 장치: " + d.getProductName() + " (" + String.format("%04x:%04x", d.getVendorId(), d.getProductId()) + ")"); } catch (Throwable ignored) { }
+                        if (ctx != null && UsbDirect.hasBulkVideo(d)) {
+                            log.log("이 웹캠은 bulk(대량 전송) 방식이에요 → 바로 직접 연결 방식으로 받을게요 (화면에서 나가지 말고 15초 기다려 주세요)");
+                            listener.onState("직접 연결 방식으로 여는 중… (화면에서 나가지 마세요)", false);
+                            goDirect();
+                            return;
+                        }
                         helper.openCamera(param());
                     }
                     @Override public void onCameraOpen(UsbDevice d) {
