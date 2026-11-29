@@ -175,80 +175,115 @@ public class UsbDirect {
         // 주의: bulk 방식은 여기서 SET_INTERFACE 를 보내면 영상이 리셋되는 기기가 있어서 보내지 않는다 (리눅스 드라이버와 같은 방식)
         w = pick.w; h = pick.h;
 
-        int[] sizes = {16384, 65536, maxPayload > 0 && maxPayload <= 2 * 1024 * 1024 ? maxPayload : 512 * 1024}; // 16KB 가 잘 됨 (갤럭시 S24+ 확인)
-        int sizeIdx = 0;
-        int bufLen = sizes[0];
-        byte[] buf = new byte[bufLen];
-        ByteArrayOutputStream cur = new ByteArrayOutputStream(Math.max(65536, pick.w * pick.h / 4));
-        int lastFid = -1, fails = 0, quick = 0, recovers = 0, payGot = 0;
-        boolean expectHeader = true, pendingEof = false, skipPay = false;
-        long started = System.currentTimeMillis(), lastDraw = 0;
+        this.maxPayload = maxPayload;
+        cur = new ByteArrayOutputStream(Math.max(65536, pick.w * pick.h / 4));
         state.onState("직접 연결로 화면 받는 중…", false);
-        while (running) {
-            long t0 = System.currentTimeMillis();
-            int n = conn.bulkTransfer(ep, buf, bufLen, 1000);
-            if (n == 0) { // 길이 0 = 묶음 끝 신호(ZLP). 정상이므로 실패로 세지 않는다
-                expectHeader = true; payGot = 0;
-                if (pendingEof && cur.size() > 0) { emit(cur.toByteArray(), lastDraw); lastDraw = System.currentTimeMillis(); cur.reset(); }
-                pendingEof = false; skipPay = false;
-                continue;
-            }
-            if (n < 0) {
-                fails++;
-                boolean instant = System.currentTimeMillis() - t0 < 50;
-                if (instant) quick++;
-                if (fails == 1) log.log("직접 연결: 첫 읽기 결과 " + n + (instant ? " (바로 실패)" : " (시간 초과)") + ", 버퍼 " + bufLen);
-                if (frames == 0 && System.currentTimeMillis() - started > 20000) { log.log("직접 연결: 20초 동안 화면 없음 (실패 " + fails + "번, 바로 실패 " + quick + "번)"); state.onState("직접 연결로도 화면이 안 와요. 진행 기록을 캡처해 주세요", false); return; }
-                if (instant) {
-                    try { Thread.sleep(20); } catch (InterruptedException ignored) { }
-                    if (quick % 25 == 0) { // 계속 바로 실패하면: 버퍼 크기 바꾸고, 통로 막힘 풀고, 조건 다시 보내기
-                        recovers++;
-                        sizeIdx = (sizeIdx + 1) % sizes.length;
-                        bufLen = sizes[sizeIdx];
-                        buf = new byte[bufLen];
-                        conn.releaseInterface(vs);
-                        boolean ok = conn.claimInterface(vs, true);
-                        clearHalt(ep);
-                        int c = conn.controlTransfer(0x21, 0x01, 0x0200, vsId, commit, plen, 1000);
-                        expectHeader = true; payGot = 0; cur.reset();
-                        log.log("직접 연결: 복구 시도 " + recovers + " (버퍼 " + bufLen + ", 다시 잡기 " + ok + ", commit " + c + ")");
+        drawer.start();
+        drawH = new android.os.Handler(drawer.getLooper());
+
+        // 읽기 요청을 여러 개 미리 걸어 두고(파이프라인), 끝난 것부터 처리하고 다시 건다 → 쉬는 틈 없이 계속 받음
+        final int N = 24, SZ = 16384;
+        android.hardware.usb.UsbRequest[] reqs = new android.hardware.usb.UsbRequest[N];
+        java.nio.ByteBuffer[] bufs = new java.nio.ByteBuffer[N];
+        boolean async = true;
+        for (int i = 0; i < N; i++) {
+            reqs[i] = new android.hardware.usb.UsbRequest();
+            bufs[i] = java.nio.ByteBuffer.allocateDirect(SZ);
+            if (!reqs[i].initialize(conn, ep)) { async = false; break; }
+            reqs[i].setClientData(i);
+            if (!reqs[i].queue(bufs[i])) { async = false; break; }
+        }
+        log.log("직접 연결: " + (async ? "연속 읽기(요청 " + N + "개)" : "한 번씩 읽기") + " 시작");
+        byte[] tmp = new byte[SZ];
+        long started = System.currentTimeMillis();
+        int fails = 0;
+        try {
+            while (running) {
+                int n;
+                if (async) {
+                    android.hardware.usb.UsbRequest done;
+                    try { done = conn.requestWait(1000); }
+                    catch (java.util.concurrent.TimeoutException te) { done = null; }
+                    if (done == null) {
+                        if (++fails % 5 == 0) log.log("직접 연결: 영상 대기 중… (" + fails + "초)");
+                        if (frames == 0 && System.currentTimeMillis() - started > 20000) { state.onState("직접 연결로도 화면이 안 와요. 진행 기록을 캡처해 주세요", false); return; }
+                        continue;
                     }
-                } else if (fails % 5 == 0) log.log("직접 연결: 영상 대기 중… (" + fails + "초)");
-                continue;
+                    int idx = (Integer) done.getClientData();
+                    java.nio.ByteBuffer bb = bufs[idx];
+                    n = bb.position();
+                    bb.flip();
+                    bb.get(tmp, 0, n);
+                    bb.clear();
+                    if (running) done.queue(bb);
+                } else {
+                    n = conn.bulkTransfer(ep, tmp, SZ, 1000);
+                    if (n < 0) {
+                        if (++fails % 5 == 0) log.log("직접 연결: 영상 대기 중… (" + fails + ")");
+                        if (frames == 0 && System.currentTimeMillis() - started > 20000) { state.onState("직접 연결로도 화면이 안 와요. 진행 기록을 캡처해 주세요", false); return; }
+                        try { Thread.sleep(5); } catch (InterruptedException ignored) { }
+                        continue;
+                    }
+                }
+                fails = 0;
+                chunk(tmp, n, SZ);
             }
-            if (frames == 0 && fails > 0) log.log("직접 연결: 영상 데이터 들어오기 시작 (" + n + "바이트)");
-            fails = 0;
-            // bulk 는 '묶음(payload)' 단위로 오고, 묶음 맨 앞에만 머리말(header)이 있다.
-            // 버퍼보다 묶음이 크면 여러 번에 나눠 읽히므로, 묶음이 끝났는지(짧게 읽힘 / 묶음 크기 다 참)를 세어서 머리말 위치를 정확히 찾는다.
-            boolean atStart = expectHeader;
-            payGot += n;
-            boolean payEnd = n < bufLen || (maxPayload > 0 && payGot >= maxPayload);
-            if (atStart) {
-                int hl = buf[0] & 0xff, info = n > 1 ? buf[1] & 0xff : 0;
-                if (hl >= 2 && hl <= 12 && hl <= n) {
-                    int fid = info & 1;
-                    if (lastFid != -1 && fid != lastFid && cur.size() > 0) { emit(cur.toByteArray(), lastDraw); lastDraw = System.currentTimeMillis(); cur.reset(); }
-                    lastFid = fid;
-                    skipPay = (info & 0x40) != 0; // 오류 표시된 묶음은 버림
-                    pendingEof = (info & 0x02) != 0;
-                    if (skipPay) cur.reset(); else cur.write(buf, hl, n - hl);
-                } else cur.write(buf, 0, n);
-            } else if (!skipPay) cur.write(buf, 0, n);
-            if (payEnd) {
-                expectHeader = true; payGot = 0;
-                if (pendingEof && cur.size() > 0) { emit(cur.toByteArray(), lastDraw); lastDraw = System.currentTimeMillis(); cur.reset(); }
-                pendingEof = false; skipPay = false;
-            } else expectHeader = false;
+        } finally {
+            for (android.hardware.usb.UsbRequest r : reqs) if (r != null) try { r.cancel(); r.close(); } catch (Throwable ignored) { }
+            drawer.quitSafely();
+            if (frames > 0) log.log("직접 연결: 종료 (받은 화면 " + frames + "장, 평균 " + String.format(java.util.Locale.US, "%.1f", frames * 1000.0 / Math.max(1, System.currentTimeMillis() - started)) + "장/초)");
         }
     }
 
-    private void emit(byte[] f, long lastDraw) {
+    // ---- 묶음(payload) 조립 ----
+    private int maxPayload, payGot, lastFid = -1;
+    private boolean expectHeader = true, pendingEof, skipPay;
+    private ByteArrayOutputStream cur;
+
+    /** bulk 는 '묶음' 단위로 오고 묶음 맨 앞에만 머리말이 있다. 짧게 읽히거나(길이 0 포함) 묶음 크기가 다 차면 묶음 끝 */
+    private void chunk(byte[] buf, int n, int bufLen) {
+        if (n == 0) { endPayload(); return; }
+        boolean atStart = expectHeader;
+        payGot += n;
+        boolean payEnd = n < bufLen || (maxPayload > 0 && payGot >= maxPayload);
+        if (atStart) {
+            int hl = buf[0] & 0xff, info = n > 1 ? buf[1] & 0xff : 0;
+            if (hl >= 2 && hl <= 12 && hl <= n) {
+                int fid = info & 1;
+                if (lastFid != -1 && fid != lastFid && cur.size() > 0) { emit(cur.toByteArray()); cur.reset(); }
+                lastFid = fid;
+                skipPay = (info & 0x40) != 0;
+                pendingEof = (info & 0x02) != 0;
+                if (skipPay) cur.reset(); else cur.write(buf, hl, n - hl);
+            } else cur.write(buf, 0, n);
+        } else if (!skipPay) cur.write(buf, 0, n);
+        if (payEnd) endPayload(); else expectHeader = false;
+    }
+
+    private void endPayload() {
+        expectHeader = true; payGot = 0;
+        if (pendingEof && cur.size() > 0) { emit(cur.toByteArray()); cur.reset(); }
+        pendingEof = false; skipPay = false;
+    }
+
+    // ---- 미리보기 그리기 (별도 스레드, 가장 최근 화면만) ----
+    private final android.os.HandlerThread drawer = new android.os.HandlerThread("usb-direct-draw");
+    private android.os.Handler drawH;
+    private final java.util.concurrent.atomic.AtomicBoolean drawing = new java.util.concurrent.atomic.AtomicBoolean();
+
+    private void emit(byte[] f) {
         if (f.length < 4 || (f[0] & 0xff) != 0xFF || (f[1] & 0xff) != 0xD8) return;
         f = addHuffman(f);
         jpeg = f;
         if (frames++ == 0) { log.log("직접 연결: 첫 화면 받음 ✅ (" + w + "×" + h + ")"); state.onState("📷 웹캠 연결됨 (직접 연결) " + w + "×" + h, true); }
+        if (surface == null || drawH == null) return;
+        if (drawing.compareAndSet(false, true)) drawH.post(() -> { try { draw(); } finally { drawing.set(false); } });
+    }
+
+    private void draw() {
         Surface s = surface;
-        if (s == null || System.currentTimeMillis() - lastDraw < 66) return; // 미리보기는 초당 15장까지
+        byte[] f = jpeg;
+        if (s == null || f == null) return;
         try {
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inSampleSize = w >= 3000 ? 4 : w >= 1900 ? 2 : 1;
