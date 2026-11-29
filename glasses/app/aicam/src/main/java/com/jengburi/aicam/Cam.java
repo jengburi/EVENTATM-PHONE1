@@ -34,6 +34,12 @@ public class Cam implements CameraSource {
     private volatile byte[] latest;
     private final int[] dims = {1280, 720};
 
+    private android.content.Context ctx;
+    private UsbDevice dev;
+    private volatile UsbDirect direct;
+
+    public Cam(android.content.Context ctx, LogSink log, Listener listener) { this(log, listener); this.ctx = ctx.getApplicationContext(); }
+
     public Cam(LogSink log, Listener listener) {
         this.log = log;
         this.listener = listener;
@@ -41,7 +47,7 @@ public class Cam implements CameraSource {
         h = new Handler(ht.getLooper());
     }
 
-    public boolean isOpen() { return opened && latest != null; }
+    public boolean isOpen() { UsbDirect d = direct; return d != null ? d.hasFrame() : opened && latest != null; }
 
     public void start() {
         h.post(() -> {
@@ -51,6 +57,8 @@ public class Cam implements CameraSource {
                 helper.setStateCallback(new ICameraHelper.StateCallback() {
                     @Override public void onAttach(UsbDevice d) { if (!selected) { selected = true; helper.selectDevice(d); } }
                     @Override public void onDeviceOpen(UsbDevice d, boolean first) {
+                        dev = d;
+                        try { log.log("전송 방식: " + UsbDirect.describe(d)); } catch (Throwable ignored) { }
                         try { log.log("웹캠 장치: " + d.getProductName() + " (" + String.format("%04x:%04x", d.getVendorId(), d.getProductId()) + ")"); } catch (Throwable ignored) { }
                         helper.openCamera(param());
                     }
@@ -71,7 +79,7 @@ public class Cam implements CameraSource {
                     }
                     @Override public void onCameraClose(UsbDevice d) { opened = false; latest = null; }
                     @Override public void onDeviceClose(UsbDevice d) { opened = false; }
-                    @Override public void onDetach(UsbDevice d) { opened = false; selected = false; latest = null; listener.onState("웹캠이 빠졌어요. 다시 꽂아 주세요", false); }
+                    @Override public void onDetach(UsbDevice d) { UsbDirect x = direct; direct = null; if (x != null) x.stop(); opened = false; selected = false; latest = null; listener.onState("웹캠이 빠졌어요. 다시 꽂아 주세요", false); }
                     @Override public void onCancel(UsbDevice d) { selected = false; listener.onState("웹캠 사용을 허용해 주세요", false); }
                     @Override public void onError(UsbDevice d, com.herohan.uvcapp.CameraException e) { listener.onState("웹캠 오류 " + e.getCode(), false); }
                 });
@@ -88,8 +96,8 @@ public class Cam implements CameraSource {
     /** 화질: 0 = 빠름(720p), 1 = 고화질(1080p), 2 = 최고(4K, 지원 시) — 바꾸면 다시 시작해야 적용 */
     public volatile int quality = 0;
     public void setQuality(int q) { quality = q; }
-    public int width() { return dims[0]; }
-    public int height() { return dims[1]; }
+    public int width() { UsbDirect d = direct; return d != null && d.w > 0 ? d.w : dims[0]; }
+    public int height() { UsbDirect d = direct; return d != null && d.h > 0 ? d.h : dims[1]; }
 
     // ---------- 녹화 ----------
     private volatile boolean recording;
@@ -103,6 +111,7 @@ public class Cam implements CameraSource {
     /** bitRate 0 = 화질에 맞게 자동, 그 외 = 지정 (자동 촬영 클립은 드라이브에 올리기 좋게 작게) */
     public void startRecording(android.content.Context ctx, String folder, String name, boolean audio, int bitRate, RecDone cb) {
         h.post(() -> {
+            if (direct != null) { cb.done(null, "직접 연결 방식에서는 아직 녹화가 안 돼요 (사진·AI 분석은 돼요)"); return; }
             if (helper == null || !opened || recording) { cb.done(null, "웹캠이 아직 준비 안 됐어요"); return; }
             try {
                 com.herohan.uvcapp.VideoCaptureConfig vc = helper.getVideoCaptureConfig();
@@ -134,10 +143,10 @@ public class Cam implements CameraSource {
     /** AI에게 보낼 작은 사진 (4K여도 1280 너비로 줄여서, 빠르게) */
     public byte[] snapshotForAi(int q) {
         byte[] full = snapshot(q);
-        if (full == null || dims[0] <= 1400) return full;
+        if (full == null || width() <= 1400) return full;
         try {
             android.graphics.BitmapFactory.Options op = new android.graphics.BitmapFactory.Options();
-            op.inSampleSize = dims[0] >= 3000 ? 3 : 2;
+            op.inSampleSize = width() >= 3000 ? 3 : 2;
             android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeByteArray(full, 0, full.length, op);
             ByteArrayOutputStream bo = new ByteArrayOutputStream();
             b.compress(android.graphics.Bitmap.CompressFormat.JPEG, q, bo);
@@ -202,6 +211,11 @@ public class Cam implements CameraSource {
             if (helper == null || !opened || tryIdx != my) return;
             if (latest != null) { listener.onState("📷 웹캠 연결됨 " + dims[0] + "×" + dims[1], true); return; }
             if (candidates != null && tryIdx + 1 < candidates.size()) { listener.onState("화면 형식 맞추는 중… (" + (tryIdx + 2) + "/" + candidates.size() + ")", false); nextFormat(); }
+            else if (round == 0 && ctx != null && dev != null && UsbDirect.hasBulkVideo(dev)) {
+                log.log("이 웹캠은 영상을 bulk(대량 전송) 방식으로 보내요 → 직접 연결 방식으로 바꿔서 받아 볼게요");
+                listener.onState("직접 연결 방식으로 바꾸는 중…", false);
+                goDirect();
+            }
             else if (round < 2) {
                 round++;
                 log.log("모든 형식 실패 → 연결 방식 " + (round + 1) + "/3 으로 다시 시도 (" + (round == 1 ? "호환 옵션 끔" : "USB 대역폭 고정") + ")");
@@ -212,11 +226,29 @@ public class Cam implements CameraSource {
                     try { helper.openCamera(param()); } catch (Throwable t) { log.log("다시 열기 실패: " + t.getMessage()); }
                 }, 1500);
             }
+            else if (ctx != null && dev != null && UsbDirect.hasBulkVideo(dev)) {
+                listener.onState("직접 연결 방식으로 바꾸는 중…", false);
+                goDirect();
+            }
             else {
                 log.log("3가지 연결 방식 모두 화면 없음. 확인할 것: ① 충전되는 OTG 젠더(PD 충전 겸용)로 전원 보충 ② 설정 → 카메라 → '🔌 USB 웹캠 (시스템 방식)' ③ 짧은 정품 케이블");
                 listener.onState("화면이 안 와요. 설정에서 '🔌 USB 웹캠 (시스템 방식)'을 눌러 보세요", false);
             }
         }, 6000);
+    }
+
+    /** 라이브러리를 닫고, 안드로이드 USB 기능으로 웹캠에서 직접 영상을 받는다 */
+    private void goDirect() {
+        try { if (helper != null) { helper.setFrameCallback(null, 0); helper.stopPreview(); helper.closeCamera(); helper.release(); } } catch (Throwable ignored) { }
+        helper = null; opened = false; latest = null;
+        final UsbDevice d = dev;
+        h.postDelayed(() -> {
+            UsbDirect x = new UsbDirect(ctx, d, log, listener::onState);
+            x.setSurface(surface);
+            direct = x;
+            int[] want = quality == 2 ? new int[]{3840, 2160} : quality == 1 ? new int[]{1920, 1080} : new int[]{1280, 720};
+            x.start(want[0], want[1]);
+        }, 1000);
     }
 
     /** (예전 방식) 1280×720 MJPEG 우선 */
@@ -234,6 +266,8 @@ public class Cam implements CameraSource {
     }
 
     public void setSurface(Surface s) {
+        UsbDirect dd = direct;
+        if (dd != null) dd.setSurface(s);
         h.post(() -> {
             if (helper != null && opened) {
                 try { if (surface != null) helper.removeSurface(surface); } catch (Throwable ignored) { }
@@ -244,6 +278,8 @@ public class Cam implements CameraSource {
     }
 
     public void stop() {
+        UsbDirect dd = direct; direct = null;
+        if (dd != null) dd.stop();
         h.post(() -> {
             try { if (helper != null && recording) helper.stopRecording(); } catch (Throwable ignored) { }
             try { if (helper != null) { helper.setFrameCallback(null, 0); helper.stopPreview(); helper.closeCamera(); helper.release(); } } catch (Throwable ignored) { }
@@ -255,6 +291,8 @@ public class Cam implements CameraSource {
     public byte[] snapshot() { return snapshot(88); }
 
     public byte[] snapshot(int quality) {
+        UsbDirect dd = direct;
+        if (dd != null) return dd.jpeg;
         byte[] nv = latest;
         if (nv == null) return null;
         int w = dims[0], hh = dims[1];

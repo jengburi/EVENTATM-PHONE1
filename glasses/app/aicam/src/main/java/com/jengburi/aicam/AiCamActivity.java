@@ -570,7 +570,7 @@ public class AiCamActivity extends Activity {
 
     private CameraSource makeCam(int src) {
         Cam.Listener l = (s, ok) -> runOnUiThread(() -> { status.setText(s); status.setTextColor(ok ? GREEN : SUB); });
-        CameraSource c = src == 0 ? new Cam(this::log, l) : src == 3 ? new PhoneCam(this, false, true, this::log, l) : new PhoneCam(this, src == 2, this::log, l);
+        CameraSource c = src == 0 ? new Cam(this, this::log, l) : src == 3 ? new PhoneCam(this, false, true, this::log, l) : new PhoneCam(this, src == 2, this::log, l);
         c.setQuality(prefs.getInt("quality", 0));
         return c;
     }
