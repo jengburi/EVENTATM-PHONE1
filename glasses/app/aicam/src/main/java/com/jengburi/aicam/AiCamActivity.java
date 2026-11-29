@@ -337,9 +337,12 @@ public class AiCamActivity extends Activity {
         modelEdit.setText(prefs.getString("model", "gemini-3.8-flash, gemini-flash-lite-latest"));
         st.addView(label("카메라 고르기 (웹캠이 없으면 폰 카메라로)"));
         chips(st, CAMS, 2, prefs.getInt("camSrc", 0), i -> { prefs.edit().putInt("camSrc", i).apply(); switchCam(i); });
-        st.addView(label("USB 웹캠 화질 (폰 카메라는 녹화 4K 60프레임 · 고화질 사진 자동)"));
+        st.addView(label("USB 웹캠 화질"));
         String[] qs = {"빠름 720p", "고화질 1080p", "최고 4K"};
         chips(st, qs, 3, prefs.getInt("quality", 0), i -> { prefs.edit().putInt("quality", i).apply(); switchCam(prefs.getInt("camSrc", 0)); toast("화질을 바꿨어요. 화면이 다시 켜질 때까지 잠깐 기다려 주세요"); });
+        st.addView(label("폰 카메라 녹화 (갤럭시는 4K를 30프레임까지만 허락해요)"));
+        String[] rm = {"4K 30", "1080p 60", "4K 60 (실험)"};
+        chips(st, rm, 3, prefs.getInt("recMode", 0), i -> { prefs.edit().putInt("recMode", i).apply(); if (prefs.getInt("camSrc", 0) == 1 || prefs.getInt("camSrc", 0) == 2) switchCam(prefs.getInt("camSrc", 0)); });
         st.addView(label("과외 학생 수준"));
         chips(st, LEVELS, 3, prefs.getInt("level", 2), i -> prefs.edit().putInt("level", i).apply());
         sw(st, "과외: 질문하면 정답까지 바로 알려주기", "giveAnswer", false);
@@ -574,6 +577,7 @@ public class AiCamActivity extends Activity {
         Cam.Listener l = (s, ok) -> runOnUiThread(() -> { status.setText(s); status.setTextColor(ok ? GREEN : SUB); });
         CameraSource c = src == 0 ? new Cam(this, this::log, l) : src == 3 ? new PhoneCam(this, false, true, this::log, l) : new PhoneCam(this, src == 2, this::log, l);
         c.setQuality(prefs.getInt("quality", 0));
+        if (c instanceof PhoneCam) ((PhoneCam) c).recMode = prefs.getInt("recMode", 0);
         return c;
     }
 

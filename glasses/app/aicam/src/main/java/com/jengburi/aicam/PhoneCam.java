@@ -44,6 +44,8 @@ public class PhoneCam implements CameraSource {
     private final boolean front;
     private final boolean external; // 안드로이드가 직접 잡는 USB 웹캠 (시스템 방식)
     private volatile int quality = 0;
+    /** 녹화 방식: 0 = 4K 30 (4K 60 되면 60), 1 = 1080p 60, 2 = 4K 60 강제 시도(실험) */
+    public volatile int recMode = 0;
     private final HandlerThread ht = new HandlerThread("phone-cam");
     private final Handler h;
     private CameraDevice dev;
@@ -96,7 +98,16 @@ public class PhoneCam implements CameraSource {
             for (String c : cm.getCameraIdList()) {
                 Integer f = cm.getCameraCharacteristics(c).get(CameraCharacteristics.LENS_FACING);
                 int want = external ? CameraCharacteristics.LENS_FACING_EXTERNAL : front ? CameraCharacteristics.LENS_FACING_FRONT : CameraCharacteristics.LENS_FACING_BACK;
-                if (f != null && f == want) { id = c; break; }
+                if (f != null && f == want && id == null) id = c;
+                // 같은 방향 카메라가 여러 개면, 4K 60을 허락하는 렌즈가 있는지 찾아본다
+                if (f != null && f == want && !external) {
+                    try {
+                        StreamConfigurationMap m = cm.getCameraCharacteristics(c).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                        long d = m.getOutputMinFrameDuration(MediaRecorder.class, new Size(3840, 2160));
+                        log.log("카메라 " + c + ": 4K 최고 " + (d > 0 ? Math.round(1e9 / d) : 0) + "fps");
+                        if (d > 0 && d <= 16_700_000L && recMode != 1) { id = c; log.log("→ 카메라 " + c + " 가 4K 60을 허락해요. 이걸 쓸게요"); break; }
+                    } catch (Throwable ignored) { }
+                }
             }
             if (id == null && external) {
                 log.log("시스템 방식: 안드로이드가 잡은 USB 카메라가 없어요 (이 폰은 시스템 USB 카메라를 지원하지 않거나, 웹캠이 아직 안 꽂혔어요)");
@@ -173,6 +184,8 @@ public class PhoneCam implements CameraSource {
             if (z.getWidth() == 1920 && z.getHeight() == 1080) fhd = z;
         }
         if (k4 != null) { long d = map.getOutputMinFrameDuration(MediaRecorder.class, k4); log.log("4K 녹화 최고 속도(폰이 알려준 값): " + (d > 0 ? Math.round(1e9 / d) : 0) + "fps"); }
+        if (recMode == 1 && fhd != null && has60) { recSize = fhd; recFps = 60; log.log("녹화: 1080p 60프레임"); return; }
+        if (recMode == 2 && k4 != null && has60) { recSize = k4; recFps = 60; log.log("녹화: 4K 60프레임 시도 (실험) — 폰이 30으로만 찍을 수도 있어요. 저장된 영상의 프레임을 확인해 주세요"); return; }
         if (k4 != null && has60 && map.getOutputMinFrameDuration(MediaRecorder.class, k4) <= 16_700_000L) { recSize = k4; recFps = 60; }
         else if (k4 != null) { recSize = k4; recFps = 30; recRange = null; log.log("이 카메라는 4K 60프레임 녹화가 안 돼서 4K 30프레임으로 할게요"); }
         else if (fhd != null && has60 && map.getOutputMinFrameDuration(MediaRecorder.class, fhd) <= 16_700_000L) { recSize = fhd; recFps = 60; log.log("4K가 없어서 1080p 60프레임으로 할게요"); }
