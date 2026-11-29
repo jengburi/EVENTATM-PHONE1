@@ -107,7 +107,7 @@ public class Cam implements CameraSource {
 
     // ---------- 녹화 ----------
     private volatile boolean recording;
-    public boolean isRecording() { return recording; }
+    public boolean isRecording() { UsbDirect d = direct; return d != null ? d.recording : recording; }
 
     public interface RecDone { void done(android.net.Uri uri, String err); }
 
@@ -117,7 +117,8 @@ public class Cam implements CameraSource {
     /** bitRate 0 = 화질에 맞게 자동, 그 외 = 지정 (자동 촬영 클립은 드라이브에 올리기 좋게 작게) */
     public void startRecording(android.content.Context ctx, String folder, String name, boolean audio, int bitRate, RecDone cb) {
         h.post(() -> {
-            if (direct != null) { cb.done(null, "직접 연결 방식에서는 아직 녹화가 안 돼요 (사진·AI 분석은 돼요)"); return; }
+            UsbDirect dd = direct;
+            if (dd != null) { dd.startRecording(ctx, folder, name, audio, bitRate, cb); return; }
             if (helper == null || !opened || recording) { cb.done(null, "웹캠이 아직 준비 안 됐어요"); return; }
             try {
                 com.herohan.uvcapp.VideoCaptureConfig vc = helper.getVideoCaptureConfig();
@@ -143,6 +144,8 @@ public class Cam implements CameraSource {
     }
 
     public void stopRecording() {
+        UsbDirect dd = direct;
+        if (dd != null) { dd.stopRecording(); return; }
         h.post(() -> { try { if (helper != null && recording) helper.stopRecording(); } catch (Throwable t) { recording = false; log.log("녹화 끝내기 실패: " + t.getMessage()); } });
     }
 

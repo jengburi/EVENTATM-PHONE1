@@ -27,6 +27,7 @@ public class UsbDirect {
     public interface State { void onState(String s, boolean ok); }
 
     private final UsbManager um;
+    private final Context ctxRef;
     private final UsbDevice dev;
     private final LogSink log;
     private final State state;
@@ -40,6 +41,7 @@ public class UsbDirect {
 
     public UsbDirect(Context ctx, UsbDevice dev, LogSink log, State state) {
         this.um = (UsbManager) ctx.getSystemService(Context.USB_SERVICE);
+        this.ctxRef = ctx.getApplicationContext();
         this.dev = dev;
         this.log = log;
         this.state = state;
@@ -93,6 +95,7 @@ public class UsbDirect {
     }
 
     public void stop() {
+        if (recording) stopRecording();
         running = false;
         if (th != null) try { th.join(1500); } catch (InterruptedException ignored) { }
     }
@@ -276,8 +279,122 @@ public class UsbDirect {
         f = addHuffman(f);
         jpeg = f;
         if (frames++ == 0) { log.log("직접 연결: 첫 화면 받음 ✅ (" + w + "×" + h + ")"); state.onState("📷 웹캠 연결됨 (직접 연결) " + w + "×" + h, true); }
+        if (recSurface != null && recH != null && recBusy.compareAndSet(false, true)) {
+            final byte[] ff = f;
+            recH.post(() -> { try { drawRec(ff); } finally { recBusy.set(false); } });
+        }
         if (surface == null || drawH == null) return;
         if (drawing.compareAndSet(false, true)) drawH.post(() -> { try { draw(); } finally { drawing.set(false); } });
+    }
+
+    // ---- 녹화: 받은 장면을 안드로이드 기본 녹화기(MediaRecorder)의 입력 화면에 그려 넣고, 마이크 소리와 함께 mp4 로 저장 ----
+    private volatile Surface recSurface;
+    private android.media.MediaRecorder rec;
+    private android.os.ParcelFileDescriptor recFd;
+    private android.net.Uri recUri;
+    private Cam.RecDone recCb;
+    private android.os.HandlerThread recThread;
+    private android.os.Handler recH;
+    private final java.util.concurrent.atomic.AtomicBoolean recBusy = new java.util.concurrent.atomic.AtomicBoolean();
+    private Bitmap recReuse;
+    private long recFrames, recStart;
+    public volatile boolean recording;
+
+    public void startRecording(Context ctx, String folder, String name, boolean audio, int bitRate, Cam.RecDone cb) {
+        if (recording) { cb.done(null, "이미 녹화 중이에요"); return; }
+        if (jpeg == null || w == 0) { cb.done(null, "웹캠 화면이 아직 안 나와요"); return; }
+        try {
+            android.content.ContentValues v = new android.content.ContentValues();
+            v.put(android.provider.MediaStore.Video.Media.DISPLAY_NAME, name + ".mp4");
+            v.put(android.provider.MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+            v.put(android.provider.MediaStore.Video.Media.RELATIVE_PATH, android.os.Environment.DIRECTORY_MOVIES + "/" + folder);
+            v.put(android.provider.MediaStore.Video.Media.IS_PENDING, 1);
+            recUri = ctx.getContentResolver().insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
+            if (recUri == null) { cb.done(null, "저장할 곳을 만들지 못했어요"); return; }
+            recFd = ctx.getContentResolver().openFileDescriptor(recUri, "w");
+            rec = android.os.Build.VERSION.SDK_INT >= 31 ? new android.media.MediaRecorder(ctx) : new android.media.MediaRecorder();
+            if (audio) rec.setAudioSource(android.media.MediaRecorder.AudioSource.MIC);
+            rec.setVideoSource(android.media.MediaRecorder.VideoSource.SURFACE);
+            rec.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4);
+            rec.setOutputFile(recFd.getFileDescriptor());
+            // 자동 촬영 클립(bitRate 지정)은 1080p 이하로
+            int rw = w, rh = h;
+            if (bitRate > 0 && rw > 1920) { rh = rh * 1920 / rw; rw = 1920; }
+            rw &= ~15; rh &= ~15;
+            boolean hevc = rw >= 3840;
+            rec.setVideoEncoder(hevc ? android.media.MediaRecorder.VideoEncoder.HEVC : android.media.MediaRecorder.VideoEncoder.H264);
+            if (audio) { rec.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC); rec.setAudioEncodingBitRate(128000); rec.setAudioSamplingRate(44100); }
+            rec.setVideoSize(rw, rh);
+            rec.setVideoFrameRate(30);
+            rec.setVideoEncodingBitRate(bitRate > 0 ? bitRate : rw >= 3840 ? 40_000_000 : rw >= 1920 ? 16_000_000 : 8_000_000);
+            rec.prepare();
+            recThread = new android.os.HandlerThread("usb-direct-rec");
+            recThread.start();
+            recH = new android.os.Handler(recThread.getLooper());
+            rec.start();
+            recFrames = 0; recStart = System.currentTimeMillis();
+            recSurface = rec.getSurface();
+            recCb = cb;
+            recording = true;
+            log.log("🔴 녹화 시작 (직접 연결 " + rw + "×" + rh + (hevc ? " HEVC" : " H.264") + ")");
+        } catch (Exception e) {
+            cleanupRec(true);
+            cb.done(null, "녹화 준비 실패: " + e.getMessage());
+        }
+    }
+
+    public void stopRecording() {
+        if (!recording) return;
+        recording = false;
+        Surface rs = recSurface;
+        recSurface = null;
+        final android.os.Handler hh = recH;
+        Runnable fin = () -> {
+            String err = null;
+            try { rec.stop(); } catch (RuntimeException e) { err = "너무 짧아서 저장되지 않았어요"; }
+            android.net.Uri u = recUri;
+            Cam.RecDone cb = recCb;
+            boolean failed = err != null;
+            Context c = ctxRef;
+            cleanupRec(failed);
+            if (!failed && u != null && c != null) {
+                android.content.ContentValues v = new android.content.ContentValues();
+                v.put(android.provider.MediaStore.Video.Media.IS_PENDING, 0);
+                try { c.getContentResolver().update(u, v, null, null); } catch (Exception ignored) { }
+            }
+            log.log("⏹ 녹화 끝 (" + recFrames + "장, 평균 " + String.format(java.util.Locale.US, "%.1f", recFrames * 1000.0 / Math.max(1, System.currentTimeMillis() - recStart)) + "장/초)");
+            if (cb != null) cb.done(failed ? null : u, err);
+        };
+        if (hh != null) hh.post(fin); else fin.run();
+    }
+
+    private void cleanupRec(boolean deleteFile) {
+        try { if (rec != null) rec.release(); } catch (Exception ignored) { }
+        try { if (recFd != null) recFd.close(); } catch (Exception ignored) { }
+        if (deleteFile && recUri != null && ctxRef != null) { try { ctxRef.getContentResolver().delete(recUri, null, null); } catch (Exception ignored) { } }
+        rec = null; recFd = null; recUri = null; recCb = null; recSurface = null;
+        if (recThread != null) recThread.quitSafely();
+        recThread = null; recH = null;
+    }
+
+    private void drawRec(byte[] f) {
+        Surface s = recSurface;
+        if (s == null) return;
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inMutable = true;
+            if (recReuse != null && !recReuse.isRecycled()) o.inBitmap = recReuse;
+            Bitmap b;
+            try { b = BitmapFactory.decodeByteArray(f, 0, f.length, o); }
+            catch (IllegalArgumentException e) { o.inBitmap = null; b = BitmapFactory.decodeByteArray(f, 0, f.length, o); }
+            if (b == null) return;
+            recReuse = b;
+            Canvas c;
+            try { c = s.lockHardwareCanvas(); } catch (Throwable t) { c = s.lockCanvas(null); }
+            try { c.drawBitmap(b, null, new Rect(0, 0, c.getWidth(), c.getHeight()), null); }
+            finally { s.unlockCanvasAndPost(c); }
+            recFrames++;
+        } catch (Throwable ignored) { }
     }
 
     private Bitmap reuse;
