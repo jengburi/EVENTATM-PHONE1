@@ -187,7 +187,13 @@ public class UsbDirect {
         while (running) {
             long t0 = System.currentTimeMillis();
             int n = conn.bulkTransfer(ep, buf, bufLen, 1000);
-            if (n <= 0) {
+            if (n == 0) { // 길이 0 = 묶음 끝 신호(ZLP). 정상이므로 실패로 세지 않는다
+                expectHeader = true; payGot = 0;
+                if (pendingEof && cur.size() > 0) { emit(cur.toByteArray(), lastDraw); lastDraw = System.currentTimeMillis(); cur.reset(); }
+                pendingEof = false; skipPay = false;
+                continue;
+            }
+            if (n < 0) {
                 fails++;
                 boolean instant = System.currentTimeMillis() - t0 < 50;
                 if (instant) quick++;
