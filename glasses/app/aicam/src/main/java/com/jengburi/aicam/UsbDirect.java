@@ -175,12 +175,13 @@ public class UsbDirect {
         // 주의: bulk 방식은 여기서 SET_INTERFACE 를 보내면 영상이 리셋되는 기기가 있어서 보내지 않는다 (리눅스 드라이버와 같은 방식)
         w = pick.w; h = pick.h;
 
-        int[] sizes = {maxPayload > 0 && maxPayload <= 2 * 1024 * 1024 ? maxPayload : 512 * 1024, 16384, 512 * 1024};
+        int[] sizes = {16384, 65536, maxPayload > 0 && maxPayload <= 2 * 1024 * 1024 ? maxPayload : 512 * 1024}; // 16KB 가 잘 됨 (갤럭시 S24+ 확인)
         int sizeIdx = 0;
         int bufLen = sizes[0];
         byte[] buf = new byte[bufLen];
         ByteArrayOutputStream cur = new ByteArrayOutputStream(Math.max(65536, pick.w * pick.h / 4));
-        int lastFid = -1, fails = 0, quick = 0, recovers = 0;
+        int lastFid = -1, fails = 0, quick = 0, recovers = 0, payGot = 0;
+        boolean expectHeader = true, pendingEof = false, skipPay = false;
         long started = System.currentTimeMillis(), lastDraw = 0;
         state.onState("직접 연결로 화면 받는 중…", false);
         while (running) {
@@ -203,6 +204,7 @@ public class UsbDirect {
                         boolean ok = conn.claimInterface(vs, true);
                         clearHalt(ep);
                         int c = conn.controlTransfer(0x21, 0x01, 0x0200, vsId, commit, plen, 1000);
+                        expectHeader = true; payGot = 0; cur.reset();
                         log.log("직접 연결: 복구 시도 " + recovers + " (버퍼 " + bufLen + ", 다시 잡기 " + ok + ", commit " + c + ")");
                     }
                 } else if (fails % 5 == 0) log.log("직접 연결: 영상 대기 중… (" + fails + "초)");
@@ -210,15 +212,27 @@ public class UsbDirect {
             }
             if (frames == 0 && fails > 0) log.log("직접 연결: 영상 데이터 들어오기 시작 (" + n + "바이트)");
             fails = 0;
-            int hl = buf[0] & 0xff, info = n > 1 ? buf[1] & 0xff : 0;
-            boolean header = hl >= 2 && hl <= 12 && hl <= n && ((info & 0x80) != 0 || hl == 2 || hl == 6 || hl == 12);
-            if (!header) { cur.write(buf, 0, n); continue; }
-            int fid = info & 1;
-            if (lastFid != -1 && fid != lastFid && cur.size() > 0) { emit(cur.toByteArray(), lastDraw); lastDraw = System.currentTimeMillis(); cur.reset(); }
-            lastFid = fid;
-            if ((info & 0x40) != 0) { cur.reset(); continue; } // 오류 표시된 조각은 버림
-            cur.write(buf, hl, n - hl);
-            if ((info & 0x02) != 0 && cur.size() > 0) { emit(cur.toByteArray(), lastDraw); lastDraw = System.currentTimeMillis(); cur.reset(); }
+            // bulk 는 '묶음(payload)' 단위로 오고, 묶음 맨 앞에만 머리말(header)이 있다.
+            // 버퍼보다 묶음이 크면 여러 번에 나눠 읽히므로, 묶음이 끝났는지(짧게 읽힘 / 묶음 크기 다 참)를 세어서 머리말 위치를 정확히 찾는다.
+            boolean atStart = expectHeader;
+            payGot += n;
+            boolean payEnd = n < bufLen || (maxPayload > 0 && payGot >= maxPayload);
+            if (atStart) {
+                int hl = buf[0] & 0xff, info = n > 1 ? buf[1] & 0xff : 0;
+                if (hl >= 2 && hl <= 12 && hl <= n) {
+                    int fid = info & 1;
+                    if (lastFid != -1 && fid != lastFid && cur.size() > 0) { emit(cur.toByteArray(), lastDraw); lastDraw = System.currentTimeMillis(); cur.reset(); }
+                    lastFid = fid;
+                    skipPay = (info & 0x40) != 0; // 오류 표시된 묶음은 버림
+                    pendingEof = (info & 0x02) != 0;
+                    if (skipPay) cur.reset(); else cur.write(buf, hl, n - hl);
+                } else cur.write(buf, 0, n);
+            } else if (!skipPay) cur.write(buf, 0, n);
+            if (payEnd) {
+                expectHeader = true; payGot = 0;
+                if (pendingEof && cur.size() > 0) { emit(cur.toByteArray(), lastDraw); lastDraw = System.currentTimeMillis(); cur.reset(); }
+                pendingEof = false; skipPay = false;
+            } else expectHeader = false;
         }
     }
 
