@@ -42,6 +42,7 @@ public class PhoneCam implements CameraSource {
     private final LogSink log;
     private final Cam.Listener listener;
     private final boolean front;
+    private final boolean external; // 안드로이드가 직접 잡는 USB 웹캠 (시스템 방식)
     private volatile int quality = 0;
     private final HandlerThread ht = new HandlerThread("phone-cam");
     private final Handler h;
@@ -66,9 +67,12 @@ public class PhoneCam implements CameraSource {
     private Cam.RecDone recCb;
     private volatile boolean recording;
 
-    public PhoneCam(Context ctx, boolean front, LogSink log, Cam.Listener listener) {
+    public PhoneCam(Context ctx, boolean front, LogSink log, Cam.Listener listener) { this(ctx, front, false, log, listener); }
+
+    public PhoneCam(Context ctx, boolean front, boolean external, LogSink log, Cam.Listener listener) {
         this.ctx = ctx.getApplicationContext();
         this.front = front;
+        this.external = external;
         this.log = log;
         this.listener = listener;
         ht.start();
@@ -91,17 +95,25 @@ public class PhoneCam implements CameraSource {
             String id = null;
             for (String c : cm.getCameraIdList()) {
                 Integer f = cm.getCameraCharacteristics(c).get(CameraCharacteristics.LENS_FACING);
-                if (f != null && f == (front ? CameraCharacteristics.LENS_FACING_FRONT : CameraCharacteristics.LENS_FACING_BACK)) { id = c; break; }
+                int want = external ? CameraCharacteristics.LENS_FACING_EXTERNAL : front ? CameraCharacteristics.LENS_FACING_FRONT : CameraCharacteristics.LENS_FACING_BACK;
+                if (f != null && f == want) { id = c; break; }
+            }
+            if (id == null && external) {
+                log.log("시스템 방식: 안드로이드가 잡은 USB 카메라가 없어요 (이 폰은 시스템 USB 카메라를 지원하지 않거나, 웹캠이 아직 안 꽂혔어요)");
+                listener.onState("이 폰은 시스템 방식 USB 웹캠을 지원하지 않아요. '🔌 USB 웹캠'으로 써 주세요", false);
+                return;
             }
             if (id == null) { listener.onState("폰 " + (front ? "앞" : "뒤") + " 카메라를 찾지 못했어요", false); return; }
             CameraCharacteristics ch = cm.getCameraCharacteristics(id);
             Integer so = ch.get(CameraCharacteristics.SENSOR_ORIENTATION);
-            sensorRot = so == null ? 90 : so;
+            sensorRot = so == null ? (external ? 0 : 90) : so;
             StreamConfigurationMap map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             size = pick(map.getOutputSizes(ImageFormat.YUV_420_888));
             pickRecording(ch, map);
             Size jp = null;
-            for (Size z : map.getOutputSizes(ImageFormat.JPEG)) if (jp == null || (long) z.getWidth() * z.getHeight() > (long) jp.getWidth() * jp.getHeight()) jp = z;
+            Size[] jps = map.getOutputSizes(ImageFormat.JPEG);
+            if (jps == null || jps.length == 0) jps = new Size[]{size};
+            for (Size z : jps) if (jp == null || (long) z.getWidth() * z.getHeight() > (long) jp.getWidth() * jp.getHeight()) jp = z;
             jpegReader = ImageReader.newInstance(jp.getWidth(), jp.getHeight(), ImageFormat.JPEG, 2);
             jpegReader.setOnImageAvailableListener(r -> {
                 Image img = r.acquireNextImage();
@@ -128,7 +140,7 @@ public class PhoneCam implements CameraSource {
                 @Override public void onOpened(CameraDevice d) {
                     dev = d;
                     session(false);
-                    listener.onState("📱 폰 " + (front ? "앞" : "뒤") + " 카메라 · 녹화 " + recLabel(), true);
+                    listener.onState(external ? "🔌 USB 웹캠 (시스템 방식) " + size.getWidth() + "×" + size.getHeight() + " · 녹화 " + recLabel() : "📱 폰 " + (front ? "앞" : "뒤") + " 카메라 · 녹화 " + recLabel(), true);
                 }
                 @Override public void onDisconnected(CameraDevice d) { d.close(); dev = null; listener.onState("폰 카메라 연결이 끊겼어요", false); }
                 @Override public void onError(CameraDevice d, int e) { d.close(); dev = null; listener.onState("폰 카메라 오류 " + e + " (다른 앱이 카메라를 쓰는 중일 수 있어요)", false); }

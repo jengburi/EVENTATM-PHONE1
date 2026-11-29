@@ -51,10 +51,8 @@ public class Cam implements CameraSource {
                 helper.setStateCallback(new ICameraHelper.StateCallback() {
                     @Override public void onAttach(UsbDevice d) { if (!selected) { selected = true; helper.selectDevice(d); } }
                     @Override public void onDeviceOpen(UsbDevice d, boolean first) {
-                        UVCParam prm = new UVCParam();
-                        if (round == 0) { try { prm.setQuirks(UVCCamera.getRecommendedPlatformQuirks()); } catch (Throwable ignored) { } }
-                        else prm.setQuirks(0);
-                        helper.openCamera(prm);
+                        try { log.log("웹캠 장치: " + d.getProductName() + " (" + String.format("%04x:%04x", d.getVendorId(), d.getProductId()) + ")"); } catch (Throwable ignored) { }
+                        helper.openCamera(param());
                     }
                     @Override public void onCameraOpen(UsbDevice d) {
                         opened = true;
@@ -151,6 +149,17 @@ public class Cam implements CameraSource {
     private List<Size> candidates;
     /** 0 = 호환 옵션 켜고, 1 = 호환 옵션 끄고 다시 연결 */
     private int round = 0;
+
+    /** 연결 방식: 0 = 권장 호환 옵션, 1 = 옵션 없음, 2 = USB 대역폭 고정 (4K·고급 웹캠용) */
+    private UVCParam param() {
+        UVCParam prm = new UVCParam();
+        try {
+            if (round == 0) prm.setQuirks(UVCCamera.getRecommendedPlatformQuirks());
+            else if (round == 1) prm.setQuirks(0);
+            else prm.setQuirks(UVCCamera.UVC_QUIRK_FIX_BANDWIDTH);
+        } catch (Throwable ignored) { }
+        return prm;
+    }
     private int tryIdx;
 
     /** 지원하는 화면 형식 중 잘 될 것부터 순서대로 (MJPEG 1280×720 → 1920×1080 → 640×480 → 무압축 작은 것) */
@@ -170,7 +179,8 @@ public class Cam implements CameraSource {
             for (int[] p : yuv) for (Size s : list) if (s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED && s.width == p[0] && s.height == p[1]) out.add(s);
             for (Size s : list) if (!out.contains(s) && (s.type == UVCCamera.UVC_VS_FRAME_MJPEG || s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED) && (long) s.width * s.height <= (quality == 2 ? 3840L * 2160 : 1920L * 1080)) out.add(s);
         } catch (Throwable t) { log.log("형식 목록 실패: " + t.getMessage()); }
-        return out;
+        // 한 방식당 최대 4개만 시도 (형식이 많은 웹캠도 너무 오래 기다리지 않게)
+        return out.size() > 4 ? new java.util.ArrayList<>(out.subList(0, 4)) : out;
     }
 
     /** 다음 형식으로 바꿔서 시작하고, 3초 안에 화면이 안 오면 또 다음 형식 */
@@ -192,20 +202,21 @@ public class Cam implements CameraSource {
             if (helper == null || !opened || tryIdx != my) return;
             if (latest != null) { listener.onState("📷 웹캠 연결됨 " + dims[0] + "×" + dims[1], true); return; }
             if (candidates != null && tryIdx + 1 < candidates.size()) { listener.onState("화면 형식 맞추는 중… (" + (tryIdx + 2) + "/" + candidates.size() + ")", false); nextFormat(); }
-            else if (round == 0) {
-                round = 1;
-                log.log("모든 형식 실패 → 호환 옵션을 끄고 다시 연결해 볼게요");
-                listener.onState("다른 연결 방식으로 다시 시도 중…", false);
+            else if (round < 2) {
+                round++;
+                log.log("모든 형식 실패 → 연결 방식 " + (round + 1) + "/3 으로 다시 시도 (" + (round == 1 ? "호환 옵션 끔" : "USB 대역폭 고정") + ")");
+                listener.onState("다른 연결 방식으로 다시 시도 중… (" + (round + 1) + "/3)", false);
                 try { helper.stopPreview(); helper.closeCamera(); } catch (Throwable ignored) { }
                 h.postDelayed(() -> {
                     if (helper == null) return;
-                    UVCParam prm = new UVCParam();
-                    prm.setQuirks(0);
-                    try { helper.openCamera(prm); } catch (Throwable t) { log.log("다시 열기 실패: " + t.getMessage()); }
-                }, 1200);
+                    try { helper.openCamera(param()); } catch (Throwable t) { log.log("다시 열기 실패: " + t.getMessage()); }
+                }, 1500);
             }
-            else listener.onState("웹캠은 연결됐는데 화면이 안 와요. 진행 기록을 캡처해 주세요", false);
-        }, 3500);
+            else {
+                log.log("3가지 연결 방식 모두 화면 없음. 확인할 것: ① 충전되는 OTG 젠더(PD 충전 겸용)로 전원 보충 ② 설정 → 카메라 → '🔌 USB 웹캠 (시스템 방식)' ③ 짧은 정품 케이블");
+                listener.onState("화면이 안 와요. 설정에서 '🔌 USB 웹캠 (시스템 방식)'을 눌러 보세요", false);
+            }
+        }, 6000);
     }
 
     /** (예전 방식) 1280×720 MJPEG 우선 */

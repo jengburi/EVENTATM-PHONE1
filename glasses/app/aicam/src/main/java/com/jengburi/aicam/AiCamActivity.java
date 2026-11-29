@@ -57,7 +57,7 @@ public class AiCamActivity extends Activity {
     private SharedPreferences prefs;
     private CameraSource cam;
     private android.view.Surface curSurface;
-    static final String[] CAMS = {"🔌 USB 웹캠", "📱 폰 뒤 카메라", "🤳 폰 앞 카메라"};
+    static final String[] CAMS = {"🔌 USB 웹캠", "📱 폰 뒤 카메라", "🤳 폰 앞 카메라", "🔌 USB 웹캠 (시스템 방식)"};
     private TextToSpeech tts;
     private boolean ttsReady;
     private volatile boolean busy, watching, checking;
@@ -334,7 +334,7 @@ public class AiCamActivity extends Activity {
         modelEdit = edit(st);
         modelEdit.setText(prefs.getString("model", "gemini-3.8-flash, gemini-flash-lite-latest"));
         st.addView(label("카메라 고르기 (웹캠이 없으면 폰 카메라로)"));
-        chips(st, CAMS, 3, prefs.getInt("camSrc", 0), i -> { prefs.edit().putInt("camSrc", i).apply(); switchCam(i); });
+        chips(st, CAMS, 2, prefs.getInt("camSrc", 0), i -> { prefs.edit().putInt("camSrc", i).apply(); switchCam(i); });
         st.addView(label("USB 웹캠 화질 (폰 카메라는 녹화 4K 60프레임 · 고화질 사진 자동)"));
         String[] qs = {"빠름 720p", "고화질 1080p", "최고 4K"};
         chips(st, qs, 3, prefs.getInt("quality", 0), i -> { prefs.edit().putInt("quality", i).apply(); switchCam(prefs.getInt("camSrc", 0)); toast("화질을 바꿨어요. 화면이 다시 켜질 때까지 잠깐 기다려 주세요"); });
@@ -570,7 +570,7 @@ public class AiCamActivity extends Activity {
 
     private CameraSource makeCam(int src) {
         Cam.Listener l = (s, ok) -> runOnUiThread(() -> { status.setText(s); status.setTextColor(ok ? GREEN : SUB); });
-        CameraSource c = src == 0 ? new Cam(this::log, l) : new PhoneCam(this, src == 2, this::log, l);
+        CameraSource c = src == 0 ? new Cam(this::log, l) : src == 3 ? new PhoneCam(this, false, true, this::log, l) : new PhoneCam(this, src == 2, this::log, l);
         c.setQuality(prefs.getInt("quality", 0));
         return c;
     }
@@ -581,7 +581,7 @@ public class AiCamActivity extends Activity {
         if (live != null) live.running = false;
         cam.stop();
         cam = makeCam(src);
-        status.setText(src == 0 ? "웹캠을 꽂아 주세요 (USB-C / OTG)" : "폰 카메라 켜는 중…");
+        status.setText(src == 0 || src == 3 ? "웹캠을 꽂아 주세요 (USB-C / OTG)" : "폰 카메라 켜는 중…");
         status.setTextColor(SUB);
         if (curSurface != null) cam.setSurface(curSurface);
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) cam.start();
