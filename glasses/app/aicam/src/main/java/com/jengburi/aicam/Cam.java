@@ -47,6 +47,8 @@ public class Cam implements CameraSource {
         h = new Handler(ht.getLooper());
     }
 
+    public boolean isDirect() { return direct != null; }
+
     public boolean isOpen() { UsbDirect d = direct; return d != null ? d.hasFrame() : opened && latest != null; }
 
     public void start() {

@@ -71,7 +71,8 @@ public class AiCamActivity extends Activity {
 
     private TextView status, answer, logView, keyStatus, modeTitle, modeDesc, actionLabel, watchLabel, liveLabel, checkLabel;
     private View actionBtn, watchBtn, liveBtn, askBtn;
-    private LinearLayout tutorRow, modeRow, shootRow, interpRow;
+    private LinearLayout tutorRow, modeRow, shootRow, interpRow, cookRow;
+    private BoxOverlay overlay;
     static volatile boolean ttsReadyFlag;
     private TCore tcore;
     private TextView convoLabel, listenLabel;
@@ -329,6 +330,8 @@ public class AiCamActivity extends Activity {
             @Override public void surfaceDestroyed(SurfaceHolder h) { curSurface = null; cam.setSurface(null); }
         });
         pv.addView(surf, new FrameLayout.LayoutParams(-1, -1));
+        overlay = new BoxOverlay(this);
+        pv.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
         int w = getResources().getDisplayMetrics().widthPixels - dp(32);
         col.addView(pv, new LinearLayout.LayoutParams(-1, w * 9 / 16));
 
@@ -382,6 +385,7 @@ public class AiCamActivity extends Activity {
         shootRow.setOrientation(LinearLayout.VERTICAL);
         col.addView(shootRow);
         buildInterpRow(col);
+        buildCookRow(col);
         LinearLayout s1 = row(shootRow);
         View rec = tile(s1, "🔴", "녹화 시작", "누르면 시작 · 다시 누르면 끝", RED);
         recLabel = (TextView) ((LinearLayout) rec).getChildAt(1);
@@ -500,6 +504,8 @@ public class AiCamActivity extends Activity {
         tutorRow.setVisibility(m.name.equals("AI 과외") ? View.VISIBLE : View.GONE);
         shootRow.setVisibility(m.name.equals("AI 촬영") ? View.VISIBLE : View.GONE);
         if (interpRow != null) interpRow.setVisibility(m.name.equals("통역") ? View.VISIBLE : View.GONE);
+        if (cookRow != null) cookRow.setVisibility(m.name.equals("요리 코치") ? View.VISIBLE : View.GONE);
+        if (!m.name.equals("요리 코치")) cookWatch = false;
         if (!m.name.equals("통역") && tcore != null && tcore.interp.running) tcore.interp.stop();
         answer.setText(m.emoji + " " + m.name + " 모드예요. " + m.desc);
     }
@@ -577,6 +583,271 @@ public class AiCamActivity extends Activity {
         boolean ir = tcore.interp.running;
         convoLabel.setText(ir && !tcore.interp.listenMode ? "■ 통역 끝내기" : "대화 통역");
         listenLabel.setText(ir && tcore.interp.listenMode ? "■ 통역 끝내기" : "듣기 통역");
+    }
+
+    // ============================== 요리: 단계 카드 · 타이머 · 지켜보기 · 화면 표시 · 요리 기록 ==============================
+    private EditText dishEdit;
+    private TextView stepTitle, stepText, timerText;
+    private LinearLayout ingBox, stepCard;
+    private org.json.JSONObject recipe;
+    private int stepIdx;
+    private android.os.CountDownTimer stepTimer;
+    private volatile boolean cookWatch;
+    private Switch autoNextSw;
+    private final List<byte[]> stepShots = new ArrayList<>();
+    private final List<String> stepCaps = new ArrayList<>();
+
+    private void buildCookRow(LinearLayout col) {
+        cookRow = new LinearLayout(this);
+        cookRow.setOrientation(LinearLayout.VERTICAL);
+        cookRow.setVisibility(View.GONE);
+        col.addView(cookRow);
+        cookRow.addView(label("만들 요리 (비워 두면 보이는 재료로 추천)"));
+        dishEdit = edit(cookRow);
+        dishEdit.setHint("예: 김치볶음밥, 계란말이");
+        LinearLayout r1 = row(cookRow);
+        tile(r1, "📋", "레시피 시작", "단계 카드 · 타이머로 따라 하기", ACC).setOnClickListener(v -> startRecipe());
+        tile(r1, "🔍", "화면에 표시", "재료·익은 정도를 네모로 짚어 줘요", BLUE).setOnClickListener(v -> markScreen(null));
+
+        stepCard = new LinearLayout(this);
+        stepCard.setOrientation(LinearLayout.VERTICAL);
+        stepCard.setBackground(round(CARD2, 16));
+        stepCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        stepCard.setVisibility(View.GONE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(10);
+        cookRow.addView(stepCard, lp);
+        stepTitle = text("", 14, ACC, true);
+        stepCard.addView(stepTitle);
+        stepText = text("", 21, TXT, true);
+        stepText.setPadding(0, dp(6), 0, dp(6));
+        stepCard.addView(stepText);
+        timerText = text("", 28, GREEN, true);
+        timerText.setGravity(Gravity.CENTER);
+        stepCard.addView(timerText);
+        LinearLayout nav = row(stepCard);
+        smallBtn(nav, "◀ 이전").setOnClickListener(v -> gotoStep(stepIdx - 1, false));
+        smallBtn(nav, "⏱ 타이머").setOnClickListener(v -> startStepTimer());
+        smallBtn(nav, "🔍 짚어 줘").setOnClickListener(v -> markScreen(curStepText()));
+        smallBtn(nav, "다음 ▶").setOnClickListener(v -> gotoStep(stepIdx + 1, true));
+        Switch w = sw(stepCard, "👀 화면을 지켜보다가 이 단계가 다 되면 알려 주기", "cookWatch", true);
+        w.setOnCheckedChangeListener((v, on) -> { prefs.edit().putBoolean("cookWatch", on).apply(); if (on && recipe != null) startCookWatch(); else cookWatch = false; });
+        autoNextSw = sw(stepCard, "다 되면 자동으로 다음 단계로", "cookAutoNext", false);
+        stepCard.addView(label("재료 (준비되면 체크)"));
+        ingBox = new LinearLayout(this);
+        ingBox.setOrientation(LinearLayout.VERTICAL);
+        stepCard.addView(ingBox);
+        smallBtn(row(stepCard), "📒 요리 기록 카드 만들기").setOnClickListener(v -> makeCookCard());
+    }
+
+    private String curStepText() {
+        try { return recipe.getJSONArray("steps").getJSONObject(stepIdx).optString("text"); } catch (Exception e) { return null; }
+    }
+
+    private void startRecipe() {
+        String dish = dishEdit.getText().toString().trim();
+        run("레시피 만들기", () -> {
+            byte[] j = cam.snapshotForAi(80);
+            String p = "너는 친절한 요리 선생님이야. " + (j != null ? "첨부 사진은 지금 조리대(재료)를 비춘 화면이야. " : "")
+                    + (dish.isEmpty() ? "보이는 재료로 집에서 쉽게 만들 수 있는 요리 하나를 골라." : "만들 요리: " + dish + ". 보이는 재료도 참고해.")
+                    + "\n따라 하기 쉬운 레시피를 JSON으로만 답해:\n"
+                    + "{\"title\":\"요리 이름\",\"ingredients\":[\"재료 양\"],\"steps\":[{\"text\":\"한 단계 설명(한두 문장, 불 세기 포함)\",\"sec\":이 단계에 필요한 시간 초(기다릴 게 없으면 0),\"done\":\"이 단계가 다 됐을 때 화면에서 보이는 모습(예: 양파가 투명해짐). 화면으로 알 수 없으면 빈칸\"}]}\n"
+                    + "단계는 4~8개. 마크다운 없이 JSON만.";
+            String a = Gemini.askWithRetry(key(), models(), p, j, null, this::log).trim();
+            int i0 = a.indexOf('{'), i1 = a.lastIndexOf('}');
+            if (i0 < 0 || i1 < i0) throw new Exception("레시피를 못 만들었어요. 다시 눌러 주세요");
+            org.json.JSONObject r = new org.json.JSONObject(a.substring(i0, i1 + 1));
+            if (r.optJSONArray("steps") == null || r.getJSONArray("steps").length() == 0) throw new Exception("레시피 단계가 비었어요");
+            runOnUiThread(() -> {
+                recipe = r;
+                stepShots.clear(); stepCaps.clear();
+                ingBox.removeAllViews();
+                org.json.JSONArray ing = r.optJSONArray("ingredients");
+                if (ing != null) for (int k = 0; k < ing.length(); k++) {
+                    android.widget.CheckBox cb = new android.widget.CheckBox(this);
+                    cb.setText(ing.optString(k)); cb.setTextColor(TXT); cb.setTextSize(15);
+                    cb.setButtonTintList(ColorStateList.valueOf(ACC));
+                    ingBox.addView(cb);
+                }
+                stepCard.setVisibility(View.VISIBLE);
+                session.add("레시피: " + r.optString("title"));
+                gotoStep(0, false);
+            });
+            return "🍳 " + r.optString("title") + " (" + r.getJSONArray("steps").length() + "단계) 시작할게요!";
+        });
+    }
+
+    private void gotoStep(int idx, boolean shotPrev) {
+        if (recipe == null) return;
+        org.json.JSONArray st = recipe.optJSONArray("steps");
+        if (st == null) return;
+        if (shotPrev && stepIdx >= 0 && stepIdx < st.length()) {
+            byte[] j = cam.snapshot(85);
+            if (j != null) { stepShots.add(j); stepCaps.add((stepIdx + 1) + ". " + curStepText()); }
+        }
+        if (idx >= st.length()) {
+            if (stepTimer != null) stepTimer.cancel();
+            cookWatch = false;
+            stepTitle.setText("🎉 완성!");
+            stepText.setText(recipe.optString("title") + " 완성이에요! '요리 기록 카드 만들기'로 사진과 단계를 한 장으로 저장할 수 있어요.");
+            timerText.setText("");
+            say(recipe.optString("title") + " 완성이에요. 맛있게 드세요!");
+            return;
+        }
+        if (idx < 0) idx = 0;
+        stepIdx = idx;
+        org.json.JSONObject s0 = st.optJSONObject(idx);
+        String t = s0 == null ? "" : s0.optString("text");
+        int sec = s0 == null ? 0 : s0.optInt("sec", 0);
+        stepTitle.setText("🍳 " + recipe.optString("title") + "  ·  " + (idx + 1) + " / " + st.length() + " 단계");
+        stepText.setText(t);
+        if (stepTimer != null) stepTimer.cancel();
+        timerText.setText(sec > 0 ? "⏱ " + mmss(sec) + "  (타이머를 누르면 시작)" : "");
+        say((idx + 1) + "단계. " + t);
+        if (prefs.getBoolean("cookWatch", true)) startCookWatch();
+    }
+
+    private static String mmss(long sec) { return String.format(Locale.KOREA, "%d:%02d", sec / 60, sec % 60); }
+
+    private void startStepTimer() {
+        if (recipe == null) return;
+        org.json.JSONObject s0 = recipe.optJSONArray("steps").optJSONObject(stepIdx);
+        int sec = s0 == null ? 0 : s0.optInt("sec", 0);
+        if (sec <= 0) sec = 60;
+        if (stepTimer != null) stepTimer.cancel();
+        final int my = stepIdx;
+        stepTimer = new android.os.CountDownTimer(sec * 1000L, 1000) {
+            @Override public void onTick(long ms) { timerText.setText("⏱ " + mmss((ms + 999) / 1000)); }
+            @Override public void onFinish() {
+                timerText.setText("⏰ 시간 됐어요!");
+                try { new android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 100).startTone(android.media.ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 1200); } catch (Exception ignored) { }
+                if (stepIdx == my) say((my + 1) + "단계 시간이 다 됐어요. 확인해 보세요.");
+            }
+        }.start();
+        say(mmss(sec).replace(":", "분 ") + "초 타이머 시작");
+    }
+
+    /** 지금 단계가 끝났는지 몇 초마다 화면을 보고 판단 */
+    private void startCookWatch() {
+        if (cookWatch) return;
+        cookWatch = true;
+        new Thread(() -> {
+            int lastStep = -1, tries = 0;
+            while (cookWatch && recipe != null) {
+                try { Thread.sleep(10000); } catch (InterruptedException ignored) { }
+                if (!cookWatch || recipe == null || busy || liveOn()) continue;
+                int idx = stepIdx;
+                org.json.JSONObject s0 = recipe.optJSONArray("steps").optJSONObject(idx);
+                if (s0 == null) continue;
+                String done = s0.optString("done", "").trim();
+                if (done.isEmpty()) continue;
+                if (idx != lastStep) { lastStep = idx; tries = 0; }
+                byte[] j = cam.snapshotForAi(70);
+                if (j == null) continue;
+                try {
+                    String p = "요리 중이야. 지금 단계: " + s0.optString("text") + "\n이 단계가 다 됐을 때의 모습: " + done
+                            + "\n첨부 화면이 다 된 모습이면 {\"done\":true,\"say\":\"한 문장\"}, 아직이면 {\"done\":false,\"say\":\"\"}. 타거나 넘치는 등 위험하면 done false 와 say 에 경고. JSON만.";
+                    String a = Gemini.askWithRetry(key(), "gemini-flash-lite-latest, " + models(), p, j, null, this::log).trim();
+                    if (!a.contains("{")) continue;
+                    org.json.JSONObject r = new org.json.JSONObject(a.substring(a.indexOf('{'), a.lastIndexOf('}') + 1));
+                    String sayTxt = r.optString("say", "").trim();
+                    if (r.optBoolean("done") && stepIdx == idx) {
+                        say(sayTxt.isEmpty() ? "다 된 것 같아요." : sayTxt);
+                        log("👀 " + (idx + 1) + "단계 완료로 보여요: " + sayTxt);
+                        if (prefs.getBoolean("cookAutoNext", false)) { Thread.sleep(2500); runOnUiThread(() -> { if (stepIdx == idx) gotoStep(idx + 1, true); }); }
+                        else runOnUiThread(() -> answer.setText("👀 " + (idx + 1) + "단계 다 된 것 같아요 → '다음 ▶'을 눌러 주세요"));
+                        cookWatch = false; // 다음 단계로 가면 다시 켜짐
+                    } else if (!sayTxt.isEmpty()) { say(sayTxt); log("👀 " + sayTxt); }
+                } catch (Exception e) { log("지켜보기 오류: " + e.getMessage()); }
+            }
+            cookWatch = false;
+        }).start();
+    }
+
+    /** AI가 화면에서 찾은 곳을 네모로 표시 (what=null 이면 모드에 맞게 알아서) */
+    private void markScreen(String what) {
+        run("화면에 표시", () -> {
+            byte[] j = photo();
+            String p = "첨부 사진은 조리대·식재료·요리 중인 화면이야. "
+                    + (what == null ? "보이는 식재료와 요리 상태(익은 정도, 탄 곳, 덜 익은 곳)를 최대 6개 찾아서" : "지금 할 일: " + what + "\n이 일을 하려면 화면에서 어디를 봐야 하는지(재료, 썰 곳, 익은 정도 등) 최대 5개 찾아서")
+                    + " 상자로 표시해. JSON 배열로만: [{\"box_2d\":[ymin,xmin,ymax,xmax],\"label\":\"짧은 한국어 이름표(8자 이내)\",\"tip\":\"한 문장 설명\"}] 좌표는 0~1000.";
+            String a = Gemini.askWithRetry(key(), models(), p, j, null, this::log).trim();
+            int i0 = a.indexOf('['), i1 = a.lastIndexOf(']');
+            if (i0 < 0 || i1 < i0) return "화면에서 표시할 곳을 못 찾았어요";
+            org.json.JSONArray arr = new org.json.JSONArray(a.substring(i0, i1 + 1));
+            List<BoxOverlay.Box> list = new ArrayList<>();
+            StringBuilder sb = new StringBuilder("🔍 ");
+            int[] colors = {0xFFFFB020, 0xFF3DDC84, 0xFF5B9BFF, 0xFFFF6B6B, 0xFFB18CFF, 0xFFFFFFFF};
+            for (int k = 0; k < arr.length(); k++) {
+                org.json.JSONObject o = arr.getJSONObject(k);
+                org.json.JSONArray b = o.optJSONArray("box_2d");
+                if (b == null || b.length() < 4) continue;
+                BoxOverlay.Box x = new BoxOverlay.Box();
+                x.y0 = (float) b.optDouble(0); x.x0 = (float) b.optDouble(1); x.y1 = (float) b.optDouble(2); x.x1 = (float) b.optDouble(3);
+                x.label = o.optString("label");
+                x.color = colors[list.size() % colors.length];
+                list.add(x);
+                String tip = o.optString("tip");
+                sb.append(x.label).append(tip.isEmpty() ? "" : ": " + tip).append("\n");
+            }
+            boolean fit = cam instanceof Cam && ((Cam) cam).isDirect();
+            overlay.setImage(cam.width(), cam.height(), fit);
+            overlay.show(list, 15000);
+            return list.isEmpty() ? "화면에서 표시할 곳을 못 찾았어요" : sb.toString().trim();
+        });
+    }
+
+    /** 단계별 사진 + 설명을 한 장의 요리 기록 카드로 (블로그·쇼츠용) */
+    private void makeCookCard() {
+        if (recipe == null) { toast("먼저 레시피를 시작해 주세요"); return; }
+        if (stepShots.isEmpty()) { toast("단계 사진이 없어요. '다음 ▶'을 누를 때마다 사진이 모여요"); return; }
+        new Thread(() -> {
+            try {
+                int W = 1080, pad = 40, thumbH = 540;
+                android.text.TextPaint tp = new android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                tp.setColor(0xFF222222); tp.setTextSize(38);
+                android.graphics.Paint title = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                title.setColor(0xFF1A1205); title.setTextSize(64); title.setFakeBoldText(true);
+                List<android.text.StaticLayout> caps = new ArrayList<>();
+                int H = 200;
+                for (String c : stepCaps) {
+                    android.text.StaticLayout sl = android.text.StaticLayout.Builder.obtain(c, 0, c.length(), tp, W - pad * 2).build();
+                    caps.add(sl);
+                    H += thumbH + sl.getHeight() + 50;
+                }
+                H += 80;
+                android.graphics.Bitmap out = android.graphics.Bitmap.createBitmap(W, H, android.graphics.Bitmap.Config.ARGB_8888);
+                android.graphics.Canvas c = new android.graphics.Canvas(out);
+                c.drawColor(0xFFFFF8EC);
+                android.graphics.Paint band = new android.graphics.Paint();
+                band.setColor(0xFFFFB020);
+                c.drawRect(0, 0, W, 160, band);
+                c.drawText("🍳 " + recipe.optString("title"), pad, 108, title);
+                int y = 200;
+                for (int k = 0; k < stepShots.size(); k++) {
+                    byte[] jb = stepShots.get(k);
+                    android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeByteArray(jb, 0, jb.length);
+                    if (b != null) {
+                        float sc = Math.min((W - pad * 2f) / b.getWidth(), thumbH / (float) b.getHeight());
+                        int dw = (int) (b.getWidth() * sc), dh = (int) (b.getHeight() * sc);
+                        int x = (W - dw) / 2;
+                        c.drawBitmap(b, null, new android.graphics.Rect(x, y, x + dw, y + dh), null);
+                        b.recycle();
+                    }
+                    y += thumbH + 16;
+                    c.save(); c.translate(pad, y); caps.get(k).draw(c); c.restore();
+                    y += caps.get(k).getHeight() + 34;
+                }
+                tp.setColor(0xFF999999); tp.setTextSize(28);
+                c.drawText("쟁부리 AI 캠으로 만든 요리 기록", pad, H - 36, tp);
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                out.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, bo);
+                out.recycle();
+                savePhoto(bo.toByteArray(), "AI캠_요리");
+                log("📒 요리 기록 카드 저장 → 갤러리 Pictures/AI캠_요리");
+                runOnUiThread(() -> toast("📒 요리 기록 카드를 저장했어요 (갤러리 Pictures/AI캠_요리)"));
+            } catch (Exception e) { log("요리 카드 실패: " + e.getMessage()); }
+        }).start();
     }
 
     // ============================== 동작 ==============================
