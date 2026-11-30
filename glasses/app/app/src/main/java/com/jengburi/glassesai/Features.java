@@ -330,6 +330,97 @@ public class Features {
                 + "최신 뉴스처럼 네가 확실히 모르는 건 모른다고 솔직히 말해." + AppCore.COMMON_TAIL, null, wav).trim();
     }
 
+    // ================= 운전 도우미: 신호 바뀜 · 앞차 출발 알림 (USB 카메라 모드) =================
+    public volatile boolean driveOn;
+
+    public void startDrive() {
+        if (driveOn) return;
+        if (core.key().isEmpty()) { core.say("먼저 앱에 제미나이 API 키를 넣어 주세요"); return; }
+        if (!core.usbMode()) {
+            core.say("운전 도우미는 USB 카메라 모드에서만 돼요. 안경 사진은 너무 느려서 신호를 놓칠 수 있어요.");
+            core.answer("🚦 운전 도우미는 설정에서 카메라를 'USB 카메라'로 바꾼 뒤 써 주세요. 화면을 계속 보는 쟁부리 AI 캠 앱이 더 빨라요.");
+            return;
+        }
+        driveOn = true;
+        core.log("🚦 운전 도우미 시작 (USB 카메라, 약 2~3초마다 확인)");
+        core.say("신호 알림을 시작할게요. 판단은 직접 해 주세요.");
+        core.answer("🚦 운전 도우미 중\n신호가 바뀌거나 앞차가 출발하면 소리로 알려요.\n⚠️ 늦거나 틀릴 수 있어요. 출발 판단은 반드시 직접 하세요.");
+        new Thread(this::driveLoop).start();
+    }
+
+    public void stopDrive() { if (driveOn) { driveOn = false; core.log("🚦 운전 도우미 끝"); core.say("신호 알림을 끝낼게요"); } }
+
+    private static byte[] pair(byte[] a, byte[] b) {
+        try {
+            android.graphics.Bitmap x = android.graphics.BitmapFactory.decodeByteArray(a, 0, a.length);
+            android.graphics.Bitmap y = android.graphics.BitmapFactory.decodeByteArray(b, 0, b.length);
+            int w = 640, h = Math.round(640f * y.getHeight() / y.getWidth());
+            android.graphics.Bitmap g = android.graphics.Bitmap.createBitmap(w * 2 + 8, h, android.graphics.Bitmap.Config.RGB_565);
+            android.graphics.Canvas c = new android.graphics.Canvas(g);
+            c.drawColor(0xFFFFFFFF);
+            c.drawBitmap(x, null, new android.graphics.Rect(0, 0, w, h), null);
+            c.drawBitmap(y, null, new android.graphics.Rect(w + 8, 0, w * 2 + 8, h), null);
+            x.recycle(); y.recycle();
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            g.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, bo);
+            g.recycle();
+            return bo.toByteArray();
+        } catch (Throwable t) { return b; }
+    }
+
+    private void driveLoop() {
+        int greenRun = 0, redRun = 0, leadRun = 0, fails = 0;
+        boolean wasStop = false;
+        long lastLight = 0, lastLead = 0;
+        byte[] prevJpg = null;
+        try {
+            while (driveOn) {
+                byte[] now;
+                try { now = UsbCam.capture(core.ctx, s -> { }); fails = 0; }
+                catch (Exception e) {
+                    if (++fails == 3) { core.say("USB 카메라에서 사진이 안 와요. 연결을 확인해 주세요"); core.log("운전 도우미: " + e.getMessage()); }
+                    Thread.sleep(2000); continue;
+                }
+                boolean lead = prevJpg != null;
+                byte[] img = lead ? pair(prevJpg, now) : now;
+                prevJpg = now;
+                String p = (lead ? "첨부 사진은 운전석 앞 카메라 화면 두 장을 나란히 붙인 거야. 왼쪽 = 몇 초 전, 오른쪽 = 지금.\n" : "첨부 사진은 운전석 앞 카메라 화면이야.\n")
+                        + "내 차선 앞쪽 신호등(가장 가깝고 정면에 있는 것)을 봐. JSON 한 줄로만 답해:\n"
+                        + "{\"light\":\"red|yellow|green|left|none\"(지금 화면 기준, 안 보이거나 확실치 않으면 none),"
+                        + "\"stopped\":true/false(두 장이 거의 같아 내 차가 서 있는 것 같으면 true),"
+                        + "\"lead_left\":true/false(바로 앞차가 오른쪽에서 확실히 작아져 출발한 것 같으면 true)}";
+                String a;
+                try { a = Gemini.askWithRetry(core.key(), "gemini-flash-lite-latest, " + core.models(), p, img, null, s -> { }).trim(); }
+                catch (Exception e) { core.log("운전 도우미 오류: " + e.getMessage()); Thread.sleep(2000); continue; }
+                if (!driveOn || !a.contains("{")) continue;
+                org.json.JSONObject r;
+                try { r = new org.json.JSONObject(a.substring(a.indexOf('{'), a.lastIndexOf('}') + 1)); } catch (Exception e) { continue; }
+                String light = r.optString("light", "none").toLowerCase(java.util.Locale.ROOT);
+                boolean stopped = r.optBoolean("stopped", false), leadLeft = r.optBoolean("lead_left", false);
+                if (light.equals("red")) { redRun++; greenRun = 0; }
+                else if (light.equals("green") || light.equals("left")) greenRun++;
+                else if (!light.equals("none")) greenRun = 0;
+                long t = System.currentTimeMillis();
+                if (redRun >= 2 && greenRun >= 1 && t - lastLight > 15000) { // 안경 앱은 확인 간격이 길어서 초록 한 번이면 알림
+                    driveAlert(light.equals("left") ? "좌회전 신호로 바뀌었어요. 주변 확인하세요." : "신호 바뀌었어요. 주변 확인하세요.");
+                    lastLight = t; redRun = 0;
+                }
+                if (stopped) wasStop = true;
+                if (leadLeft && wasStop) leadRun++; else leadRun = 0;
+                if (leadRun >= 1 && t - lastLead > 20000 && t - lastLight > 3000) { driveAlert("앞차가 출발했어요."); lastLead = t; leadRun = 0; wasStop = false; }
+                if (!stopped && !leadLeft) wasStop = false;
+            }
+        } catch (InterruptedException ignored) {
+        } finally { driveOn = false; }
+    }
+
+    private void driveAlert(String msg) {
+        core.log("🚦 " + msg);
+        try { new android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 100).startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 250); } catch (Exception ignored) { }
+        core.say(msg);
+        core.answer("🚦 " + msg);
+    }
+
     // ================= 회의 기록 =================
 
     public void startMeeting() {

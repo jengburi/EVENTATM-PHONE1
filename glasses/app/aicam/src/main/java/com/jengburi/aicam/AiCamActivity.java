@@ -71,7 +71,9 @@ public class AiCamActivity extends Activity {
 
     private TextView status, answer, logView, keyStatus, modeTitle, modeDesc, actionLabel, watchLabel, liveLabel, checkLabel;
     private View actionBtn, watchBtn, liveBtn, askBtn;
-    private LinearLayout tutorRow, modeRow, shootRow, interpRow, cookRow;
+    private LinearLayout tutorRow, modeRow, shootRow, interpRow, cookRow, driveRow;
+    private TextView driveLabel, driveState;
+    private volatile boolean driving;
     private BoxOverlay overlay;
     static volatile boolean ttsReadyFlag;
     private TCore tcore;
@@ -152,6 +154,11 @@ public class AiCamActivity extends Activity {
         m.action = "사진 번역"; m.actionPrompt = "사진 속 외국어 글자(메뉴판, 간판, 설명서, 문서 등)를 모두 자연스러운 한국어로 번역해 줘. 글자가 한국어면 영어로 번역해. 번역문만 읽기 좋게.";
         m.liveSys = "너는 통역사야. 웹캠 화면이 1초마다 들어와. 보이는 외국어 글자나 들리는 외국어를 자연스러운 한국어로 통역해 줘. 한국어로 말하면 상대 언어로 통역해.";
         m.askHint = "\"이 메뉴 뭐라고 써 있어?\""; modes.add(m);
+
+        m = new Mode("🚦", "운전 도우미", "신호 바뀜 · 앞차 출발을 소리로 알려 줘요 (판단은 직접!)", GREEN);
+        m.action = "지금 신호?"; m.actionPrompt = "운전석 앞을 비춘 화면이야. 앞쪽 신호등이 지금 무슨 색인지(빨강, 노랑, 초록, 좌회전 화살표), 앞차와의 거리가 어떤지 한 문장으로 짧게 말해 줘. 신호등이 안 보이면 안 보인다고 해. 출발하라는 말은 절대 하지 마.";
+        m.speakAction = true;
+        m.askHint = "\"지금 신호 뭐야?\""; modes.add(m);
 
         m = new Mode("🎨", "재미", "그림·작품 평가 · 코디 점수", PURPLE);
         m.action = "평가해 줘"; m.actionPrompt = "사진 속 그림, 만들기 작품, 또는 옷차림을 다정한 심사위원처럼 100점 만점으로 점수 매기고, 잘한 점 하나, 더 좋아질 점 하나를 말해 줘.";
@@ -386,6 +393,7 @@ public class AiCamActivity extends Activity {
         col.addView(shootRow);
         buildInterpRow(col);
         buildCookRow(col);
+        buildDriveRow(col);
         LinearLayout s1 = row(shootRow);
         View rec = tile(s1, "🔴", "녹화 시작", "누르면 시작 · 다시 누르면 끝", RED);
         recLabel = (TextView) ((LinearLayout) rec).getChildAt(1);
@@ -507,6 +515,8 @@ public class AiCamActivity extends Activity {
         shootRow.setVisibility(m.name.equals("AI 촬영") ? View.VISIBLE : View.GONE);
         if (interpRow != null) interpRow.setVisibility(m.name.equals("통역") ? View.VISIBLE : View.GONE);
         if (cookRow != null) cookRow.setVisibility(m.name.equals("요리 코치") ? View.VISIBLE : View.GONE);
+        if (driveRow != null) driveRow.setVisibility(m.name.equals("운전 도우미") ? View.VISIBLE : View.GONE);
+        if (!m.name.equals("운전 도우미") && driving) stopDrive();
         if (!m.name.equals("요리 코치")) cookWatch = false;
         if (!m.name.equals("통역") && tcore != null && tcore.interp.running) tcore.interp.stop();
         if (liveLabel != null && !liveOn()) liveLabel.setText(m.name.equals("통역") ? "실시간 통역" : "라이브 대화");
@@ -852,6 +862,146 @@ public class AiCamActivity extends Activity {
                 runOnUiThread(() -> toast("📒 요리 기록 카드를 저장했어요 (갤러리 Pictures/AI캠_요리)"));
             } catch (Exception e) { log("요리 카드 실패: " + e.getMessage()); }
         }).start();
+    }
+
+    // ============================== 운전 도우미: 신호 바뀜 · 앞차 출발 알림 ==============================
+    private void buildDriveRow(LinearLayout col) {
+        driveRow = new LinearLayout(this);
+        driveRow.setOrientation(LinearLayout.VERTICAL);
+        driveRow.setVisibility(View.GONE);
+        col.addView(driveRow);
+        LinearLayout r1 = row(driveRow);
+        View t = tile(r1, "🚦", "신호 알림 시작", "출발 전에 켜 두세요 · 소리로만 알려요", GREEN);
+        driveLabel = (TextView) ((LinearLayout) t).getChildAt(1);
+        t.setOnClickListener(v -> { if (driving) stopDrive(); else startDrive(); });
+        driveState = text("", 22, TXT, true);
+        driveState.setGravity(Gravity.CENTER);
+        driveState.setPadding(0, dp(10), 0, dp(4));
+        driveRow.addView(driveState);
+        sw(driveRow, "🚗 앞차 출발 알림", "driveLead", true);
+        sw(driveRow, "🔔 알릴 때 '띵' 소리도", "driveBeep", true);
+        sw(driveRow, "노란불·빨간불로 바뀔 때도 알리기", "driveRed", false);
+        driveRow.addView(hintText("⚠️ AI는 1~2초 늦거나 틀릴 수 있어요 (역광·밤·비·가려진 신호). '바뀌었어요'까지만 알려 주고, 출발 판단은 반드시 직접 보고 하세요. 운전 중에는 폰을 만지지 마세요. 카메라가 정면 신호등을 향하게 해 주세요."));
+    }
+
+    private void startDrive() {
+        saveKey();
+        if (key().isEmpty()) { toast("먼저 API 키를 넣어 주세요"); return; }
+        if (!prefs.getBoolean("driveAgreed", false)) {
+            new android.app.AlertDialog.Builder(this).setTitle("운전 도우미 — 꼭 읽어 주세요")
+                    .setMessage("• 신호가 바뀐 것 같을 때 '바뀌었어요, 확인하세요'라고만 알려 줘요. 출발하라는 뜻이 아니에요.\n\n"
+                            + "• AI는 늦거나 틀릴 수 있어요. 출발·정지 판단은 반드시 직접 눈으로 하세요.\n\n"
+                            + "• 운전 중에는 폰을 만지지 마세요. 출발 전에 켜고, 세운 뒤에 끄세요.\n\n"
+                            + "• 사용 중 사고·위반의 책임은 운전자에게 있어요.")
+                    .setPositiveButton("알겠어요", (d, w) -> { prefs.edit().putBoolean("driveAgreed", true).apply(); startDrive(); })
+                    .setNegativeButton("취소", null).show();
+            return;
+        }
+        if (liveOn()) { live.running = false; liveLabel.setText("라이브 대화"); }
+        if (tcore != null && tcore.interp.running) tcore.interp.stop();
+        driving = true;
+        driveLabel.setText("■ 신호 알림 끝");
+        driveState.setText("👀 신호 보는 중…");
+        log("🚦 운전 도우미 시작");
+        say("신호 알림을 시작할게요. 판단은 직접 해 주세요.");
+        new Thread(this::driveLoop).start();
+    }
+
+    private void stopDrive() {
+        driving = false;
+        runOnUiThread(() -> { if (driveLabel != null) driveLabel.setText("신호 알림 시작"); if (driveState != null) driveState.setText(""); });
+        log("🚦 운전 도우미 끝");
+    }
+
+    /** 1초 전 화면과 지금 화면을 나란히 붙인 사진 (앞차가 움직였는지 비교용) */
+    private byte[] pair(byte[] a, byte[] b) {
+        try {
+            android.graphics.Bitmap x = android.graphics.BitmapFactory.decodeByteArray(a, 0, a.length);
+            android.graphics.Bitmap y = android.graphics.BitmapFactory.decodeByteArray(b, 0, b.length);
+            int w = 640, h = Math.round(640f * y.getHeight() / y.getWidth());
+            android.graphics.Bitmap g = android.graphics.Bitmap.createBitmap(w * 2 + 8, h, android.graphics.Bitmap.Config.RGB_565);
+            android.graphics.Canvas c = new android.graphics.Canvas(g);
+            c.drawColor(0xFFFFFFFF);
+            c.drawBitmap(x, null, new android.graphics.Rect(0, 0, w, h), null);
+            c.drawBitmap(y, null, new android.graphics.Rect(w + 8, 0, w * 2 + 8, h), null);
+            x.recycle(); y.recycle();
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            g.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, bo);
+            g.recycle();
+            return bo.toByteArray();
+        } catch (Throwable t) { return b; }
+    }
+
+    private void driveLoop() {
+        String prevLight = "none", lastSaid = "";
+        int greenRun = 0, redRun = 0, leadRun = 0;
+        boolean wasStop = false;
+        long lastLightAlert = 0, lastLeadAlert = 0;
+        byte[] prevJpg = null;
+        while (driving) {
+            long t0 = System.currentTimeMillis();
+            byte[] now = cam.snapshotForAi(60);
+            if (now == null) { try { Thread.sleep(800); } catch (InterruptedException ignored) { } continue; }
+            boolean lead = prefs.getBoolean("driveLead", true) && prevJpg != null;
+            byte[] img = lead ? pair(prevJpg, now) : now;
+            prevJpg = now;
+            try {
+                String p = (lead ? "첨부 사진은 운전석 앞 카메라 화면 두 장을 나란히 붙인 거야. 왼쪽 = 약 1초 전, 오른쪽 = 지금.\n"
+                                 : "첨부 사진은 운전석 앞 카메라 화면이야.\n")
+                        + "내 차선 앞쪽 신호등(가장 가깝고 정면에 있는 것)을 봐. JSON 한 줄로만 답해:\n"
+                        + "{\"light\":\"red|yellow|green|left|none\"(지금 화면 기준, 안 보이거나 확실치 않으면 none),"
+                        + "\"stopped\":true/false(두 장이 거의 같아 내 차가 서 있는 것 같으면 true),"
+                        + "\"lead_left\":true/false(바로 앞차가 왼쪽보다 오른쪽에서 확실히 작아져 출발한 것 같으면 true)}";
+                String a = Gemini.askWithRetry(key(), "gemini-flash-lite-latest, " + models(), p, img, null, s -> { }).trim();
+                if (!driving) break;
+                if (!a.contains("{")) continue;
+                org.json.JSONObject r = new org.json.JSONObject(a.substring(a.indexOf('{'), a.lastIndexOf('}') + 1));
+                String light = r.optString("light", "none").toLowerCase(Locale.ROOT);
+                boolean stopped = r.optBoolean("stopped", false);
+                boolean leadLeft = r.optBoolean("lead_left", false);
+                if (light.equals("red")) { redRun++; greenRun = 0; }
+                else if (light.equals("green") || light.equals("left")) greenRun++;
+                else if (!light.equals("none")) { greenRun = 0; }
+                final String show = light.equals("red") ? "🔴 빨간불" : light.equals("yellow") ? "🟡 노란불" : light.equals("green") ? "🟢 초록불" : light.equals("left") ? "⬅️ 좌회전 신호" : "⚪ 신호등 안 보임";
+                runOnUiThread(() -> driveState.setText(show + (stopped ? "  · 정차 중" : "")));
+                long now2 = System.currentTimeMillis();
+                // 빨간불을 두 번 이상 본 뒤, 초록(또는 좌회전)이 두 번 연속 → 알림
+                if (redRun >= 2 && greenRun >= 2 && now2 - lastLightAlert > 15000) {
+                    String msg = light.equals("left") ? "좌회전 신호로 바뀌었어요. 주변 확인하세요." : "신호 바뀌었어요. 주변 확인하세요.";
+                    driveAlert(msg);
+                    lastLightAlert = now2; redRun = 0;
+                }
+                if (prefs.getBoolean("driveRed", false) && (light.equals("yellow") || light.equals("red")) && prevLight.equals("green") && now2 - lastLightAlert > 8000) {
+                    driveAlert(light.equals("yellow") ? "노란불이에요." : "빨간불로 바뀌었어요.");
+                    lastLightAlert = now2;
+                }
+                // 내가 서 있는데 앞차가 두 번 연속 출발한 것 같으면 → 알림
+                if (lead) {
+                    if (stopped) wasStop = true;
+                    if (leadLeft && wasStop) leadRun++; else leadRun = 0;
+                    if (leadRun >= 2 && now2 - lastLeadAlert > 20000 && now2 - lastLightAlert > 3000) {
+                        driveAlert("앞차가 출발했어요.");
+                        lastLeadAlert = now2; leadRun = 0; wasStop = false;
+                    }
+                    if (!stopped && !leadLeft) wasStop = false;
+                }
+                if (!light.equals("none")) prevLight = light;
+            } catch (Exception e) {
+                log("운전 도우미 오류: " + e.getMessage());
+                try { Thread.sleep(2000); } catch (InterruptedException ignored) { }
+            }
+            long spent = System.currentTimeMillis() - t0;
+            if (spent < 1000) try { Thread.sleep(1000 - spent); } catch (InterruptedException ignored) { }
+        }
+    }
+
+    private void driveAlert(String msg) {
+        log("🚦 " + msg);
+        if (prefs.getBoolean("driveBeep", true)) {
+            try { android.media.ToneGenerator tg = new android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 100); tg.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 250); } catch (Exception ignored) { }
+        }
+        if (ttsReady) { tts.setSpeechRate(1.1f); tts.setLanguage(Locale.KOREAN); tts.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "d" + System.nanoTime()); }
+        runOnUiThread(() -> answer.setText("🚦 " + msg));
     }
 
     // ============================== 동작 ==============================
@@ -1200,6 +1350,7 @@ public class AiCamActivity extends Activity {
 
     private void stopLoops() {
         watching = false; checking = false; autoShoot = false;
+        if (driving) stopDrive();
         if (cam != null && cam.isRecording()) cam.stopRecording();
         if (autoLabel != null) autoLabel.setText("자동 촬영 켜기");
         if (recLabel != null) recLabel.setText("녹화 시작");

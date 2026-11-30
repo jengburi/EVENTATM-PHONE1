@@ -285,6 +285,8 @@ public class MainActivity extends Activity implements AppCore.Ui {
         LinearLayout r5 = gridRow(col);
         feat(r5, "🅿️", "주차 기억", "\"쟁부리야, 주차\"", ACC, () -> core.feature("주차"));
         feat(r5, "🚗", "내 차 찾기", "\"내 차 어디 있어?\"", PURPLE, () -> core.feature("내차"));
+        LinearLayout r5b = gridRow(col);
+        feat(r5b, "🚦", "운전 도우미", "신호 바뀜·앞차 출발 알림 (USB 카메라)", GREEN, () -> core.feature("운전"));
 
         col.addView(groupTitle("📝 기록"));
         LinearLayout r6 = gridRow(col);
@@ -575,6 +577,7 @@ public class MainActivity extends Activity implements AppCore.Ui {
             StringBuilder s = new StringBuilder();
             if (core.ble.recording) s.append("🔴 영상 녹화 중  ");
             if (core.features.meetingOn) s.append("🎙 회의 기록 중  ");
+            if (core.features.driveOn) s.append("🚦 운전 도우미 중  ");
             else if (core.interp.running) s.append(core.interp.listenMode ? "📺 듣기 통역 중  " : "🗣 대화 통역 중  ");
             else if (core.busy) s.append("⏳ 작업 중…  ");
             if ((core.interp.running || core.features.meetingOn) && core.micRms >= 0) s.append(AudioQ.meter(core.micRms));

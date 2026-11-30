@@ -323,7 +323,7 @@ public class AppCore {
 
     /** "번역", "1", "다시듣기", "말로만" 같은 이름을 동작 번호로. */
     /** 버튼·화면 카드로 바로 실행하는 재미 기능 */
-    public static final String[] FEATURE_KEYS = {"주차", "내차", "위치", "일기", "팩트", "회의", "길안내", "영상가져오기", "영상", "사진만"};
+    public static final String[] FEATURE_KEYS = {"주차", "내차", "위치", "일기", "팩트", "회의", "길안내", "영상가져오기", "영상", "사진만", "운전"};
 
     static int parseAction(String s) {
         s = s.trim();
@@ -396,6 +396,7 @@ public class AppCore {
             case "영상": toggleVideo(); break;
             case "영상가져오기": runTask("영상 가져오기", features::fetchVideo, false); break;
             case "사진만": runTask("사진 찍기", features::photoOnly, false); break;
+            case "운전": if (features.driveOn) features.stopDrive(); else features.startDrive(); break;
         }
     }
 
