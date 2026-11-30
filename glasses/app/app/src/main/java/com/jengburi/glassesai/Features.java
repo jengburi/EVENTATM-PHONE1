@@ -348,7 +348,21 @@ public class Features {
         new Thread(this::driveLoop).start();
     }
 
-    public void stopDrive() { if (driveOn) { driveOn = false; core.log("🚦 운전 도우미 끝"); core.say("신호 알림을 끝낼게요"); } }
+    private volatile String parkSeen = "";
+    private volatile byte[] parkShot;
+
+    public void stopDrive() {
+        if (!driveOn) return;
+        driveOn = false;
+        core.log("🚦 운전 도우미 끝");
+        byte[] shot = parkShot; parkShot = null;
+        String pn = core.prefs.getString("parkNote", "");
+        if (shot != null && !pn.isEmpty()) {
+            History.save(core.ctx, shot, "주차 위치", null, pn, core.toGallery());
+            core.say("신호 알림을 끝낼게요. 주차 위치 " + pn + " 기억해 뒀어요. 나중에 '내 차 어디 있어?'라고 물어보세요.");
+            core.log("🅿️ 주차 위치 기억: " + pn);
+        } else core.say("신호 알림을 끝낼게요");
+    }
 
     private static byte[] pair(byte[] a, byte[] b) {
         try {
@@ -388,7 +402,8 @@ public class Features {
                         + "내 차선 앞쪽 신호등(가장 가깝고 정면에 있는 것)을 봐. JSON 한 줄로만 답해:\n"
                         + "{\"light\":\"red|yellow|green|left|none\"(지금 화면 기준, 안 보이거나 확실치 않으면 none),"
                         + "\"stopped\":true/false(두 장이 거의 같아 내 차가 서 있는 것 같으면 true),"
-                        + "\"lead_left\":true/false(바로 앞차가 오른쪽에서 확실히 작아져 출발한 것 같으면 true)}";
+                        + "\"lead_left\":true/false(바로 앞차가 오른쪽에서 확실히 작아져 출발한 것 같으면 true),"
+                        + "\"parking\":\"주차장 안이면 오른쪽 화면에 보이는 층수·구역·기둥 번호 글자(예: B2 C-15), 없으면 빈칸\"}";
                 String a;
                 try { a = Gemini.askWithRetry(core.key(), "gemini-flash-lite-latest, " + core.models(), p, img, null, s -> { }).trim(); }
                 catch (Exception e) { core.log("운전 도우미 오류: " + e.getMessage()); Thread.sleep(2000); continue; }
@@ -397,6 +412,20 @@ public class Features {
                 try { r = new org.json.JSONObject(a.substring(a.indexOf('{'), a.lastIndexOf('}') + 1)); } catch (Exception e) { continue; }
                 String light = r.optString("light", "none").toLowerCase(java.util.Locale.ROOT);
                 boolean stopped = r.optBoolean("stopped", false), leadLeft = r.optBoolean("lead_left", false);
+                String park = r.optString("parking", "").trim();
+                if (park.equalsIgnoreCase("none") || park.equals("빈칸")) park = "";
+                if (!park.isEmpty()) {
+                    if (park.equals(parkSeen) && !park.equals(core.prefs.getString("parkNote", ""))) {
+                        Location l = location();
+                        android.content.SharedPreferences.Editor e = core.prefs.edit().putString("parkNote", park)
+                                .putString("parkTime", new SimpleDateFormat("HH:mm", Locale.KOREA).format(new Date()));
+                        if (l != null) e.putString("parkLat", "" + l.getLatitude()).putString("parkLng", "" + l.getLongitude());
+                        e.apply();
+                        parkShot = now;
+                        core.log("🅿️ 주차 위치 후보: " + park);
+                    }
+                    parkSeen = park;
+                }
                 if (light.equals("red")) { redRun++; greenRun = 0; }
                 else if (light.equals("green") || light.equals("left")) greenRun++;
                 else if (!light.equals("none")) greenRun = 0;

@@ -72,7 +72,9 @@ public class AiCamActivity extends Activity {
     private TextView status, answer, logView, keyStatus, modeTitle, modeDesc, actionLabel, watchLabel, liveLabel, checkLabel;
     private View actionBtn, watchBtn, liveBtn, askBtn;
     private LinearLayout tutorRow, modeRow, shootRow, interpRow, cookRow, driveRow;
-    private TextView driveLabel, driveState;
+    private TextView driveLabel, driveState, parkInfo;
+    private volatile String parkSeen = "";
+    private volatile byte[] parkShot;
     private volatile boolean driving;
     private BoxOverlay overlay;
     static volatile boolean ttsReadyFlag;
@@ -881,6 +883,26 @@ public class AiCamActivity extends Activity {
         sw(driveRow, "🚗 앞차 출발 알림", "driveLead", true);
         sw(driveRow, "🔔 알릴 때 '띵' 소리도", "driveBeep", true);
         sw(driveRow, "노란불·빨간불로 바뀔 때도 알리기", "driveRed", false);
+        sw(driveRow, "🅿️ 주차장 기둥·구역 번호 자동으로 기억", "drivePark", true);
+        parkInfo = text(prefs.getString("parkNote", "").isEmpty() ? "🅿️ 기억한 주차 위치 없음" : "🅿️ " + prefs.getString("parkNote", "") + "  (" + prefs.getString("parkTime", "") + ")", 16, ACC, true);
+        parkInfo.setPadding(0, dp(8), 0, dp(4));
+        driveRow.addView(parkInfo);
+        LinearLayout pr = row(driveRow);
+        smallBtn(pr, "🚗 내 차 어디?").setOnClickListener(v -> {
+            String n = prefs.getString("parkNote", "");
+            String m = n.isEmpty() ? "기억한 주차 위치가 없어요. 운전 도우미를 켜고 주차장에 들어가면 기둥 번호를 자동으로 기억해요." : prefs.getString("parkTime", "") + "에 " + n + "에 세웠어요.";
+            show("🅿️ " + m, true);
+        });
+        smallBtn(pr, "📸 지금 위치 기억").setOnClickListener(v -> run("주차 위치 기억", () -> {
+            byte[] j = photo();
+            String n = Gemini.askWithRetry(key(), models(), "이 사진은 주차장에서 찍은 거야. 층수, 기둥 번호, 구역 표시처럼 차를 다시 찾는 데 도움이 되는 글자만 아주 짧게 말해 줘. 예: '지하 2층 C3 기둥'. 보이는 게 없으면 none.", j, null, this::log).trim();
+            if (n.toLowerCase(Locale.ROOT).startsWith("none")) n = "사진으로 저장 (번호 안 보임)";
+            prefs.edit().putString("parkNote", n).putString("parkTime", new SimpleDateFormat("M/d HH:mm", Locale.KOREA).format(new Date())).apply();
+            savePhoto(cam.snapshot(90) != null ? cam.snapshot(90) : j, "AI캠_주차");
+            final String fn = n;
+            runOnUiThread(() -> parkInfo.setText("🅿️ " + fn + "  (" + prefs.getString("parkTime", "") + ")"));
+            return "🅿️ 주차 위치를 기억했어요: " + n;
+        }));
         driveRow.addView(hintText("⚠️ AI는 1~2초 늦거나 틀릴 수 있어요 (역광·밤·비·가려진 신호). '바뀌었어요'까지만 알려 주고, 출발 판단은 반드시 직접 보고 하세요. 운전 중에는 폰을 만지지 마세요. 카메라가 정면 신호등을 향하게 해 주세요."));
     }
 
@@ -908,7 +930,16 @@ public class AiCamActivity extends Activity {
     }
 
     private void stopDrive() {
+        boolean was = driving;
         driving = false;
+        byte[] shot = parkShot;
+        parkShot = null;
+        String pn = prefs.getString("parkNote", "");
+        if (was && shot != null && !pn.isEmpty()) {
+            savePhoto(shot, "AI캠_주차");
+            say("주차 위치 " + pn + " 기억해 뒀어요.");
+            log("🅿️ 주차 위치 기억: " + pn + " (사진 → 갤러리 Pictures/AI캠_주차)");
+        }
         runOnUiThread(() -> { if (driveLabel != null) driveLabel.setText("신호 알림 시작"); if (driveState != null) driveState.setText(""); });
         log("🚦 운전 도우미 끝");
     }
@@ -951,7 +982,8 @@ public class AiCamActivity extends Activity {
                         + "내 차선 앞쪽 신호등(가장 가깝고 정면에 있는 것)을 봐. JSON 한 줄로만 답해:\n"
                         + "{\"light\":\"red|yellow|green|left|none\"(지금 화면 기준, 안 보이거나 확실치 않으면 none),"
                         + "\"stopped\":true/false(두 장이 거의 같아 내 차가 서 있는 것 같으면 true),"
-                        + "\"lead_left\":true/false(바로 앞차가 왼쪽보다 오른쪽에서 확실히 작아져 출발한 것 같으면 true)}";
+                        + "\"lead_left\":true/false(바로 앞차가 왼쪽보다 오른쪽에서 확실히 작아져 출발한 것 같으면 true),"
+                        + "\"parking\":\"주차장 안이면 오른쪽 화면에 보이는 층수·구역·기둥 번호 글자(예: B2 C-15), 없으면 빈칸\"}";
                 String a = Gemini.askWithRetry(key(), "gemini-flash-lite-latest, " + models(), p, img, null, s -> { }).trim();
                 if (!driving) break;
                 if (!a.contains("{")) continue;
@@ -959,6 +991,21 @@ public class AiCamActivity extends Activity {
                 String light = r.optString("light", "none").toLowerCase(Locale.ROOT);
                 boolean stopped = r.optBoolean("stopped", false);
                 boolean leadLeft = r.optBoolean("lead_left", false);
+                String park = r.optString("parking", "").trim();
+                if (park.equalsIgnoreCase("none") || park.equals("빈칸")) park = "";
+                if (prefs.getBoolean("drivePark", true) && !park.isEmpty()) {
+                    // 같은 표시가 두 번 보이면 확정 (지나가며 스친 기둥은 무시) → 마지막으로 확정된 곳 = 세운 곳
+                    if (park.equals(parkSeen)) {
+                        if (!park.equals(prefs.getString("parkNote", ""))) {
+                            prefs.edit().putString("parkNote", park).putString("parkTime", new SimpleDateFormat("M/d HH:mm", Locale.KOREA).format(new Date())).apply();
+                            parkShot = now;
+                            log("🅿️ 주차 위치 후보: " + park);
+                            final String pk = park;
+                            runOnUiThread(() -> parkInfo.setText("🅿️ " + pk + "  (" + prefs.getString("parkTime", "") + ")"));
+                        }
+                    }
+                    parkSeen = park;
+                }
                 if (light.equals("red")) { redRun++; greenRun = 0; }
                 else if (light.equals("green") || light.equals("left")) greenRun++;
                 else if (!light.equals("none")) { greenRun = 0; }
