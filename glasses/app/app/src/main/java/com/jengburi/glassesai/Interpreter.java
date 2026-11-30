@@ -10,8 +10,20 @@ import java.util.concurrent.TimeUnit;
  *  - 듣기 통역: 뉴스/강의처럼 계속 말하는 것을 쉬지 않고 녹음하며 몇 초씩 잘라 한국어로 이어서 번역(안경).
  */
 public class Interpreter {
-    public static final String[] LANG_NAMES = {"자동", "영어", "일본어", "중국어", "베트남어", "태국어", "프랑스어", "스페인어"};
-    static final String[] CODES = {"auto", "en", "ja", "zh", "vi", "th", "fr", "es"};
+    public static final String[] LANG_NAMES = {"자동", "영어", "일본어", "중국어", "베트남어", "태국어", "프랑스어", "스페인어",
+            "러시아어", "우즈베크어", "카자흐어", "키르기스어", "타지크어", "몽골어",
+            "인도네시아어", "필리핀어", "캄보디아어", "미얀마어", "라오스어",
+            "네팔어", "스리랑카어", "방글라데시어", "파키스탄어", "힌디어"};
+    static final String[] CODES = {"auto", "en", "ja", "zh", "vi", "th", "fr", "es",
+            "ru", "uz", "kk", "ky", "tg", "mn",
+            "id", "fil", "km", "my", "lo",
+            "ne", "si", "bn", "ur", "hi"};
+    /** 언어 코드 목록 (AI에게 알려 줄 것, 한국어 포함) */
+    static String codeList() {
+        StringBuilder sb = new StringBuilder("ko");
+        for (int i = 1; i < CODES.length; i++) sb.append(", ").append(CODES[i]).append('(').append(LANG_NAMES[i]).append(')');
+        return sb.toString();
+    }
 
     private final AppCore core;
     public volatile boolean running;
@@ -29,6 +41,22 @@ public class Interpreter {
             case "th": return new Locale("th", "TH");
             case "fr": return Locale.FRENCH;
             case "es": return new Locale("es", "ES");
+            case "ru": return new Locale("ru", "RU");
+            case "uz": return new Locale("uz", "UZ");
+            case "kk": return new Locale("kk", "KZ");
+            case "ky": return new Locale("ky", "KG");
+            case "tg": return new Locale("tg", "TJ");
+            case "mn": return new Locale("mn", "MN");
+            case "id": return new Locale("id", "ID");
+            case "fil": return new Locale("fil", "PH");
+            case "km": return new Locale("km", "KH");
+            case "my": return new Locale("my", "MM");
+            case "lo": return new Locale("lo", "LA");
+            case "ne": return new Locale("ne", "NP");
+            case "si": return new Locale("si", "LK");
+            case "bn": return new Locale("bn", "BD");
+            case "ur": return new Locale("ur", "PK");
+            case "hi": return new Locale("hi", "IN");
             default: return Locale.KOREAN;
         }
     }
@@ -93,7 +121,7 @@ public class Interpreter {
                         + "- 한국어가 아니면 한국어로 번역해.\n"
                         + "- 한국어로 '통역 그만', '통역 끝' 같은 뜻으로 말했으면 STOP 이라고만 답해.\n"
                         + "출력은 딱 한 줄: 원래언어코드|번역언어코드|번역문\n"
-                        + "언어 코드는 ko, en, ja, zh, vi, th, fr, es 중에서 골라. 말이 안 들리거나 잡음뿐이면 none 이라고만 답해.\n"
+                        + "언어 코드는 " + codeList() + " 중에서 골라 (괄호 안 이름은 빼고 코드만). 말이 안 들리거나 잡음뿐이면 none 이라고만 답해.\n"
                         + "번역문은 자연스러운 말투로, 설명이나 따옴표 없이."
                         + (suggest ? "\n- 외국어를 한국어로 번역한 경우에만 맨 뒤에 |추천 대답 을 붙여: 사용자가 상대에게 바로 할 만한 아주 짧은 대답(한국어). 예: en|ko|어디서 왔어요?|한국에서 왔다고 하세요" : "");
                 String r = core.askModel(prompt, null, wav).trim();

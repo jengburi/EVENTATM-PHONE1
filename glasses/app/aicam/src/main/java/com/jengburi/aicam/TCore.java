@@ -111,6 +111,14 @@ public class TCore {
 
     /** 이 언어로 말하고 끝날 때까지 기다림. phoneSpeaker=true 면 휴대폰 스피커로(상대방이 듣게). */
     public void speakAndWait(String s, Locale loc, boolean phoneSpeaker) {
+        if (tts != null && !loc.getLanguage().equals("ko")) {
+            int av = TextToSpeech.LANG_NOT_SUPPORTED;
+            try { av = tts.isLanguageAvailable(loc); } catch (Exception ignored) { }
+            if (av < TextToSpeech.LANG_AVAILABLE) {
+                log("🔇 이 폰에 '" + loc.getDisplayLanguage(Locale.KOREAN) + "' 음성이 없어요 → 화면의 번역 글자를 상대방에게 보여 주세요 (설정 → 텍스트 음성 변환에서 언어 추가 가능)");
+                return;
+            }
+        }
         if (!ttsReady()) return;
         applyRate();
         tts.setLanguage(loc);
