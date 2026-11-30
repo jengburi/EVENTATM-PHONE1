@@ -6,8 +6,8 @@ android {
         applicationId 'com.jengburi.glassesai'
         minSdk 29
         targetSdk 34
-        versionCode 53
-        versionName '3.4.4'
+        versionCode 54
+        versionName '3.5.0'
     }
     signingConfigs {
         fixedDebug {
@@ -26,9 +26,17 @@ android {
     flavorDimensions 'edition'
     productFlavors {
         // 내 폰용: 모든 기능 (리모컨, USB 카메라, 드라이브 업로드)
-        full { dimension 'edition'; buildConfigField 'boolean', 'FULL', 'true' }
-        // M88 구매자 공유용: 리모컨·USB 카메라·드라이브 업로드 빼고, 처음 안내 화면 추가
-        share { dimension 'edition'; buildConfigField 'boolean', 'FULL', 'false'; versionNameSuffix '-share' }
+        full { dimension 'edition'; buildConfigField 'boolean', 'FULL', 'true'; buildConfigField 'boolean', 'AGREE', 'false' }
+        // 무료 공개용: 리모컨·USB 카메라·드라이브 업로드 빼고, 처음 안내 화면 추가
+        share { dimension 'edition'; buildConfigField 'boolean', 'FULL', 'false'; buildConfigField 'boolean', 'AGREE', 'true'; versionNameSuffix '-share' }
+        // 멤버십용: 모든 기능 + 처음 안내 화면 (개인 설정 없음, 각자 자기 키)
+        member { dimension 'edition'; buildConfigField 'boolean', 'FULL', 'true'; buildConfigField 'boolean', 'AGREE', 'true'; versionNameSuffix '-member' }
+    }
+    sourceSets {
+        member {
+            java.srcDirs = ['src/full/java']
+            manifest.srcFile 'src/full/AndroidManifest.xml'
+        }
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
@@ -36,4 +44,5 @@ android {
 dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     fullImplementation 'com.herohan:UVCAndroid:1.0.13'
+    memberImplementation 'com.herohan:UVCAndroid:1.0.13'
 }

@@ -87,7 +87,7 @@ public class MainActivity extends Activity implements AppCore.Ui {
         refreshHistory();
         refreshGlasses();
         onboard.setVisibility(core.key().isEmpty() ? View.VISIBLE : View.GONE);
-        if (!BuildConfig.FULL && !core.prefs.getBoolean("agreed", false)) showAgreement();
+        if (BuildConfig.AGREE && !core.prefs.getBoolean("agreed2", false)) showAgreement();
     }
 
     @Override protected void onPause() {
@@ -843,11 +843,12 @@ public class MainActivity extends Activity implements AppCore.Ui {
                 .setTitle("쟁부리 AI 안경 — 처음 안내")
                 .setMessage("• 이 앱은 안경 제조사의 공식 앱이 아니라, 개인이 만든 무료 비공식 앱이에요.\n\n"
                         + "• 사진과 목소리는 AI 대답을 위해 본인의 구글 제미나이 계정으로만 보내져요. 다른 서버로는 보내지 않아요.\n\n"
+                        + "• 구글 제미나이 약관상 만 18세 이상만 쓸 수 있어요. 아이가 쓸 때는 보호자가 함께 써 주세요.\n\n"
                         + "• AI 대답은 틀릴 수 있어요. 약·돈·건강·법률처럼 중요한 내용은 꼭 따로 확인하세요.\n\n"
-                        + "• 무료 키는 사용 한도가 있어서 많이 쓰면 잠깐 멈출 수 있어요.\n\n"
+                        + "• AI 사용료는 본인의 제미나이 키로 구글에 내요 (무료 키는 한도가 있어요).\n\n"
                         + "• 안경 펌웨어가 바뀌면 동작하지 않을 수 있고, 사용에 대한 책임은 본인에게 있어요.")
                 .setCancelable(false)
-                .setPositiveButton("확인하고 시작", (d, w) -> core.prefs.edit().putBoolean("agreed", true).apply())
+                .setPositiveButton("확인하고 시작", (d, w) -> core.prefs.edit().putBoolean("agreed2", true).apply())
                 .show();
     }
 

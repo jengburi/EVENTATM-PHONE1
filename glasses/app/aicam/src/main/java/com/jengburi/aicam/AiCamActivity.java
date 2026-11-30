@@ -153,6 +153,7 @@ public class AiCamActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("aicam", MODE_PRIVATE);
+        showAgreementOnce();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
@@ -1061,5 +1062,19 @@ public class AiCamActivity extends Activity {
 
     private String verName() {
         try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return ""; }
+    }
+
+    private void showAgreementOnce() {
+        if (prefs.getBoolean("agreed2", false)) return;
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("쟁부리 AI 캠 — 처음 안내")
+                .setMessage("• 개인이 만든 비공식 앱이에요 (쟁부리).\n\n"
+                        + "• 카메라 화면과 목소리는 AI 대답을 위해 본인의 구글 제미나이 키로만 보내져요. 다른 서버로는 보내지 않아요.\n\n"
+                        + "• 구글 제미나이 약관상 만 18세 이상만 쓸 수 있어요. 아이가 쓸 때는 보호자가 함께 써 주세요.\n\n"
+                        + "• AI 대답은 틀릴 수 있어요. 중요한 내용은 꼭 따로 확인하세요.\n\n"
+                        + "• AI 사용료는 본인의 제미나이 키로 구글에 내요. 사용에 대한 책임은 본인에게 있어요.")
+                .setCancelable(false)
+                .setPositiveButton("확인하고 시작", (d, w) -> prefs.edit().putBoolean("agreed2", true).apply())
+                .show();
     }
 }
