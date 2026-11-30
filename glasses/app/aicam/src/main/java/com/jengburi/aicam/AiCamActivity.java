@@ -507,6 +507,7 @@ public class AiCamActivity extends Activity {
         if (cookRow != null) cookRow.setVisibility(m.name.equals("요리 코치") ? View.VISIBLE : View.GONE);
         if (!m.name.equals("요리 코치")) cookWatch = false;
         if (!m.name.equals("통역") && tcore != null && tcore.interp.running) tcore.interp.stop();
+        if (liveLabel != null && !liveOn()) liveLabel.setText(m.name.equals("통역") ? "실시간 통역" : "라이브 대화");
         answer.setText(m.emoji + " " + m.name + " 모드예요. " + m.desc);
     }
 
@@ -562,7 +563,7 @@ public class AiCamActivity extends Activity {
         for (int i = 0; i < GAINS.length; i++) if (Math.abs(GAINS[i] - gn) < 0.01f) gs = i;
         String[] gnames = {"1배", "2배", "3배", "4배"};
         chips(interpRow, gnames, 4, gs, i -> prefs.edit().putFloat("micGain", GAINS[i]).apply());
-        interpRow.addView(hintText("통역 중에는 카메라 라이브를 쓸 수 없어요. 끝내려면 같은 버튼을 다시 누르세요."));
+        interpRow.addView(hintText("📺 듣기 통역이 '실시간 통역'이에요 (실시간 모드 켜짐). 위의 라이브 버튼을 눌러도 똑같이 실시간 통역이 돼요. 끝내려면 같은 버튼을 다시 누르세요."));
     }
 
     private TextView hintText(String s) { TextView t = text(s, 12, SUB, false); t.setPadding(0, dp(8), 0, 0); return t; }
@@ -571,7 +572,7 @@ public class AiCamActivity extends Activity {
         saveKey();
         if (tcore.interp.running) { tcore.interp.stop(); updateInterp(); return; }
         if (key().isEmpty()) { toast("먼저 API 키를 넣어 주세요"); return; }
-        if (liveOn()) { toast("라이브를 먼저 끝내 주세요"); return; }
+        if (liveOn()) { live.running = false; liveLabel.setText("라이브 대화"); try { Thread.sleep(300); } catch (InterruptedException ignored) { } }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 3); return; }
         stopLoops();
         tcore.interp.start(listen);
@@ -582,6 +583,7 @@ public class AiCamActivity extends Activity {
         if (convoLabel == null || tcore == null) return;
         boolean ir = tcore.interp.running;
         convoLabel.setText(ir && !tcore.interp.listenMode ? "■ 통역 끝내기" : "대화 통역");
+        if (mode != null && mode.name.equals("통역") && !liveOn()) liveLabel.setText(ir && tcore.interp.listenMode ? "■ 실시간 통역 끝내기" : "실시간 통역");
         listenLabel.setText(ir && tcore.interp.listenMode ? "■ 통역 끝내기" : "듣기 통역");
     }
 
@@ -944,6 +946,9 @@ public class AiCamActivity extends Activity {
         saveKey();
         if (key().isEmpty()) { toast("먼저 API 키를 넣어 주세요"); return; }
         if (live != null && live.running) { live.running = false; liveLabel.setText("라이브 대화"); return; }
+        // 통역 모드의 라이브 = 실시간 듣기 통역 (말을 계속 한국어로 옮겨 줌)
+        if (mode != null && mode.name.equals("통역")) { toggleInterp(true); return; }
+        if (tcore != null && tcore.interp.running) { tcore.interp.stop(); updateInterp(); }
         stopLoops();
         if (ttsReady) tts.stop();
         liveLabel.setText("■ 라이브 끝내기");
