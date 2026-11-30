@@ -125,6 +125,12 @@ public class UsbCam {
 
     /** 사진 한 장 찍기 (처음 몇 장은 밝기 조절 때문에 버림) */
     public static byte[] capture(Context ctx, GlassesBle.Log log) throws Exception {
+        // 인스타360 같은 'bulk 방식' 고급 웹캠은 라이브러리로는 화면이 안 와서, 직접 연결 방식으로 찍는다 (쟁부리 AI 캠과 같은 방식)
+        UsbDevice bd = find(ctx);
+        if (bd != null && UsbDirect.hasBulkVideo(bd)) {
+            try { return captureDirect(ctx, bd, log); }
+            catch (Exception e) { log.log("직접 연결 실패: " + e.getMessage() + " → 다른 방식 시도"); }
+        }
         String ext = externalId(ctx);
         if (ext != null) {
             try { return captureCamera2(ctx, ext, log); }
@@ -138,6 +144,45 @@ public class UsbCam {
             catch (Exception e) { last = e; log.log("USB 직접 연결 실패: " + e.getMessage() + (attempt == 0 ? " → 작은 화면으로 다시 시도" : "")); }
         }
         throw last;
+    }
+
+    /** 방법 0: bulk 방식 웹캠을 안드로이드 USB 기능으로 직접 (권한 없으면 먼저 물어봄) */
+    static byte[] captureDirect(Context ctx, UsbDevice d, GlassesBle.Log log) throws Exception {
+        UsbManager um = (UsbManager) ctx.getSystemService(Context.USB_SERVICE);
+        if (!um.hasPermission(d)) {
+            final String ACTION = ctx.getPackageName() + ".USB_PERM";
+            CountDownLatch ok = new CountDownLatch(1);
+            android.content.BroadcastReceiver br = new android.content.BroadcastReceiver() {
+                @Override public void onReceive(Context c, android.content.Intent i) { ok.countDown(); }
+            };
+            if (android.os.Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(br, new android.content.IntentFilter(ACTION), Context.RECEIVER_NOT_EXPORTED);
+            else ctx.registerReceiver(br, new android.content.IntentFilter(ACTION));
+            try {
+                android.content.Intent it = new android.content.Intent(ACTION).setPackage(ctx.getPackageName());
+                android.app.PendingIntent pi = android.app.PendingIntent.getBroadcast(ctx, 0, it, android.app.PendingIntent.FLAG_MUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+                um.requestPermission(d, pi);
+                log.log("USB 웹캠 사용을 허용해 주세요");
+                ok.await(30, TimeUnit.SECONDS);
+            } finally { try { ctx.unregisterReceiver(br); } catch (Exception ignored) { } }
+            if (!um.hasPermission(d)) throw new Exception("USB 웹캠 사용을 허용하지 않았어요");
+        }
+        final String[] st = {null};
+        UsbDirect x = new UsbDirect(ctx, d, log, (s, good) -> st[0] = s);
+        x.start(1920, 1080);
+        try {
+            long t0 = System.currentTimeMillis(), tFirst = 0;
+            while (System.currentTimeMillis() - t0 < 12000) {
+                Thread.sleep(100);
+                byte[] j = x.jpeg;
+                if (j != null && tFirst == 0) tFirst = System.currentTimeMillis();
+                // 밝기 맞추기를 위해 첫 화면 뒤 1초 기다렸다가 찍기
+                if (j != null && tFirst > 0 && System.currentTimeMillis() - tFirst > 1000) {
+                    log.log("USB 웹캠(직접 연결) 사진 " + x.w + "×" + x.h);
+                    return j;
+                }
+            }
+            throw new Exception(st[0] != null ? st[0] : "화면이 안 와요");
+        } finally { x.stop(); }
     }
 
     /** 방법 2: 라이브러리의 카메라 도우미 (예제 앱과 같은 방식, 화면 처리 포함) */
