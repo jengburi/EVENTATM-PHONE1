@@ -75,8 +75,9 @@ public class TCore {
     public void say(String s) { if (ttsReady()) { applyRate(); resetLanguage(); tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "a"); } }
 
     /** 번역이 밀릴 때는 더 빠르게 읽기 */
+    private boolean warned;
     public void speakQueuedFast(String s, Locale loc, boolean fast) {
-        if (!ttsReady()) return;
+        if (!ttsReady()) { if (!warned) { warned = true; log("⚠️ 폰 음성(TTS)이 준비 안 돼서 소리로 못 읽어요. 앱을 다시 켜 주세요"); } return; }
         float base = prefs.getFloat("rate", 1.0f);
         tts.setSpeechRate(fast ? Math.max(base * 1.35f, 1.4f) : base);
         tts.setLanguage(loc);

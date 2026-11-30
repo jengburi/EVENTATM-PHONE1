@@ -119,7 +119,10 @@ public class LiveTranslator {
         readyAt = System.currentTimeMillis();
         core.prefs.edit().putString("liveModel", model).apply();
         core.log("실시간 통역 연결됨 (" + model + ")");
-        if (audioOut) startPlayer();
+        // AI 캠: AI 자체 목소리 대신 폰 기본 음성으로 읽기 (읽는 속도 설정이 적용되고, 소리가 확실히 나옴)
+        useTts = !audioOut || core.prefs.getBoolean("trTts", true);
+        if (audioOut && !useTts) startPlayer();
+        core.log(useTts ? "🔊 번역은 폰 음성으로 읽어 줄게요" : "🔊 번역은 AI 목소리로 읽어 줄게요");
 
         AudioManager am = (AudioManager) core.ctx.getSystemService(Context.AUDIO_SERVICE);
         boolean sco = glassesMic && AudioQ.useGlassesMic(am, core::log);
@@ -178,6 +181,8 @@ public class LiveTranslator {
     private volatile long readyAt;
     private volatile boolean noOutput;
     private int debugLeft = 3;
+    private volatile boolean useTts = true;
+    private int spoken;
 
     private void handle(String text, CountDownLatch setup) {
         try {
@@ -204,7 +209,11 @@ public class LiveTranslator {
                 }
             }
             JSONObject outTr = sc.optJSONObject("outputTranscription");
-            if (outTr != null) { textCount++; addShown(outTr.optString("text")); }
+            if (outTr != null) {
+                textCount++;
+                if (useTts) { turnText.append(outTr.optString("text")); flushSentences(false); }
+                else addShown(outTr.optString("text"));
+            }
             if (sc.optBoolean("turnComplete")) flushSentences(true);
         } catch (Exception ignored) { }
     }
@@ -221,7 +230,10 @@ public class LiveTranslator {
         if (sent.isEmpty()) return;
         addShown(sent);
         // 밀리면 빠르게 읽기
-        core.speakQueuedFast(sent, Locale.KOREAN, core.isSpeaking());
+        if (useTts) {
+            if (spoken++ == 0) core.log("🔊 읽기 시작: " + sent);
+            core.speakQueuedFast(sent, Locale.KOREAN, core.isSpeaking());
+        }
     }
 
     private void addShown(String s) {
