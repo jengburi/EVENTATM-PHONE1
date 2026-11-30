@@ -255,6 +255,7 @@ public class Cam implements CameraSource {
         final UsbDevice d = dev;
         h.postDelayed(() -> {
             UsbDirect x = new UsbDirect(ctx, d, log, listener::onState);
+            try { x.stabOn = ctx.getSharedPreferences("aicam", 0).getBoolean("stab", true); } catch (Throwable ignored) { }
             x.setSurface(surface);
             direct = x;
             int[] want = quality == 2 ? new int[]{3840, 2160} : quality == 1 ? new int[]{1920, 1080} : new int[]{1280, 720};

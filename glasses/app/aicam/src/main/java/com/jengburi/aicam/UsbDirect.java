@@ -389,9 +389,10 @@ public class UsbDirect {
             catch (IllegalArgumentException e) { o.inBitmap = null; b = BitmapFactory.decodeByteArray(f, 0, f.length, o); }
             if (b == null) return;
             recReuse = b;
+            if (stabOn && surface == null) stab.update(b); // 미리보기가 꺼져 있으면 녹화 쪽에서 움직임 재기
             Canvas c;
             try { c = s.lockHardwareCanvas(); } catch (Throwable t) { c = s.lockCanvas(null); }
-            try { c.drawBitmap(b, null, new Rect(0, 0, c.getWidth(), c.getHeight()), null); }
+            try { c.drawBitmap(b, stabOn ? stab.src(b.getWidth(), b.getHeight()) : null, new Rect(0, 0, c.getWidth(), c.getHeight()), null); }
             finally { s.unlockCanvasAndPost(c); }
             recFrames++;
         } catch (Throwable ignored) { }
@@ -399,6 +400,9 @@ public class UsbDirect {
 
     private Bitmap reuse;
     private int viewW = 1080;
+    /** 흔들림 보정 (설정 '흔들림 보정') */
+    private final Stabilizer stab = new Stabilizer();
+    public volatile boolean stabOn;
 
     private void draw() {
         Surface s = surface;
@@ -417,6 +421,7 @@ public class UsbDirect {
             catch (IllegalArgumentException e) { o.inBitmap = null; b = BitmapFactory.decodeByteArray(f, 0, f.length, o); }
             if (b == null) return;
             reuse = b;
+            if (stabOn) stab.update(b);
             Canvas c;
             try { c = s.lockHardwareCanvas(); } catch (Throwable t) { c = s.lockCanvas(null); }
             viewW = c.getWidth();
@@ -425,7 +430,7 @@ public class UsbDirect {
                 float sc = Math.min(c.getWidth() / (float) b.getWidth(), c.getHeight() / (float) b.getHeight());
                 int dw = (int) (b.getWidth() * sc), dh = (int) (b.getHeight() * sc);
                 int x = (c.getWidth() - dw) / 2, y = (c.getHeight() - dh) / 2;
-                c.drawBitmap(b, null, new Rect(x, y, x + dw, y + dh), null);
+                c.drawBitmap(b, stabOn ? stab.src(b.getWidth(), b.getHeight()) : null, new Rect(x, y, x + dw, y + dh), null);
             } finally { s.unlockCanvasAndPost(c); }
         } catch (Throwable ignored) { }
     }

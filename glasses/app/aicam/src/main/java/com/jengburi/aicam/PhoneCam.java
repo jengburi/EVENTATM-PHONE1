@@ -12,6 +12,7 @@ import android.graphics.YuvImage;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.StreamConfigurationMap;
@@ -46,6 +47,9 @@ public class PhoneCam implements CameraSource {
     private volatile int quality = 0;
     /** 녹화 방식: 0 = 4K 30 (4K 60 되면 60), 1 = 1080p 60, 2 = 4K 60 강제 시도(실험) */
     public volatile int recMode = 0;
+    /** 흔들림 보정 켜기 (설정) */
+    public volatile boolean stab = true;
+    private boolean eisOk, oisOk, previewStabOk;
     private final HandlerThread ht = new HandlerThread("phone-cam");
     private final Handler h;
     private CameraDevice dev;
@@ -116,6 +120,15 @@ public class PhoneCam implements CameraSource {
             }
             if (id == null) { listener.onState("폰 " + (front ? "앞" : "뒤") + " 카메라를 찾지 못했어요", false); return; }
             CameraCharacteristics ch = cm.getCameraCharacteristics(id);
+            int[] vs = ch.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
+            int[] os = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
+            eisOk = false; oisOk = false; previewStabOk = false;
+            if (vs != null) for (int m : vs) {
+                if (m == CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON) eisOk = true;
+                if (android.os.Build.VERSION.SDK_INT >= 33 && m == CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION) previewStabOk = true;
+            }
+            if (os != null) for (int m : os) if (m == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) oisOk = true;
+            log.log("흔들림 보정 지원: 전자식(EIS) " + (eisOk ? "O" : "X") + " · 광학식(OIS) " + (oisOk ? "O" : "X") + (previewStabOk ? " · 미리보기 보정 O" : ""));
             Integer so = ch.get(CameraCharacteristics.SENSOR_ORIENTATION);
             sensorRot = so == null ? (external ? 0 : 90) : so;
             StreamConfigurationMap map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
@@ -214,6 +227,11 @@ public class PhoneCam implements CameraSource {
                         CaptureRequest.Builder b = dev.createCaptureRequest(withRecorder ? CameraDevice.TEMPLATE_RECORD : CameraDevice.TEMPLATE_PREVIEW);
                         for (Surface o : outs) if (!(useJpeg && o == jpegReader.getSurface())) b.addTarget(o);
                         if (withRecorder && !smallRec && recRange != null) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, recRange);
+                        if (stab) {
+                            if (oisOk) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON);
+                            if (withRecorder && eisOk) b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON);
+                            else if (!withRecorder && previewStabOk) b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION);
+                        }
                         b.set(CaptureRequest.CONTROL_AF_MODE, withRecorder ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO : CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
                         s.setRepeatingRequest(b.build(), null, h);
                         if (withRecorder && rec != null && !recording) {

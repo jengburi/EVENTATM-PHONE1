@@ -470,6 +470,8 @@ public class AiCamActivity extends Activity {
         st.addView(label("폰 카메라 녹화 (갤럭시는 4K를 30프레임까지만 허락해요)"));
         String[] rm = {"4K 30", "1080p 60", "4K 60 (실험)"};
         chips(st, rm, 3, prefs.getInt("recMode", 0), i -> { prefs.edit().putInt("recMode", i).apply(); if (prefs.getInt("camSrc", 0) == 1 || prefs.getInt("camSrc", 0) == 2) switchCam(prefs.getInt("camSrc", 0)); });
+        Switch stabSw = sw(st, "📐 흔들림 보정 (폰 카메라: 기기 보정 · 웹캠 직접 연결: 화면 보정, 가장자리 8% 잘림)", "stab", true);
+        stabSw.setOnCheckedChangeListener((v, on) -> { prefs.edit().putBoolean("stab", on).apply(); switchCam(prefs.getInt("camSrc", 0)); toast(on ? "흔들림 보정을 켰어요" : "흔들림 보정을 껐어요"); });
         st.addView(label("과외 학생 수준"));
         chips(st, LEVELS, 3, prefs.getInt("level", 2), i -> prefs.edit().putInt("level", i).apply());
         sw(st, "과외: 질문하면 정답까지 바로 알려주기", "giveAnswer", false);
@@ -1053,7 +1055,7 @@ public class AiCamActivity extends Activity {
         Cam.Listener l = (s, ok) -> runOnUiThread(() -> { status.setText(s); status.setTextColor(ok ? GREEN : SUB); });
         CameraSource c = src == 0 ? new Cam(this, this::log, l) : src == 3 ? new PhoneCam(this, false, true, this::log, l) : new PhoneCam(this, src == 2, this::log, l);
         c.setQuality(prefs.getInt("quality", 0));
-        if (c instanceof PhoneCam) ((PhoneCam) c).recMode = prefs.getInt("recMode", 0);
+        if (c instanceof PhoneCam) { ((PhoneCam) c).recMode = prefs.getInt("recMode", 0); ((PhoneCam) c).stab = prefs.getBoolean("stab", true); }
         return c;
     }
 
