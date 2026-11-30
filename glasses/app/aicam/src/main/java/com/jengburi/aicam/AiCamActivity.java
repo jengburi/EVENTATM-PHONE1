@@ -71,7 +71,10 @@ public class AiCamActivity extends Activity {
 
     private TextView status, answer, logView, keyStatus, modeTitle, modeDesc, actionLabel, watchLabel, liveLabel, checkLabel;
     private View actionBtn, watchBtn, liveBtn, askBtn;
-    private LinearLayout tutorRow, modeRow, shootRow;
+    private LinearLayout tutorRow, modeRow, shootRow, interpRow;
+    static volatile boolean ttsReadyFlag;
+    private TCore tcore;
+    private TextView convoLabel, listenLabel;
     private TextView recLabel, autoLabel, uploadStatus;
     private final java.util.concurrent.ExecutorService uploadPool = java.util.concurrent.Executors.newSingleThreadExecutor();
     private int uploaded = 0;
@@ -144,6 +147,11 @@ public class AiCamActivity extends Activity {
         m.liveSys = "너는 촬영 감독이야. 웹캠 화면이 1초마다 들어와. 물어보면 지금 장면이 영상으로 쓸 만한지, 어떻게 찍으면 좋은지 짧게 알려 줘.";
         m.askHint = "\"지금 장면 쓸 만해?\""; modes.add(m);
 
+        m = new Mode("🌐", "통역", "대화 통역 · 듣기 통역(뉴스·강의) · 사진 속 외국어 번역", BLUE);
+        m.action = "사진 번역"; m.actionPrompt = "사진 속 외국어 글자(메뉴판, 간판, 설명서, 문서 등)를 모두 자연스러운 한국어로 번역해 줘. 글자가 한국어면 영어로 번역해. 번역문만 읽기 좋게.";
+        m.liveSys = "너는 통역사야. 웹캠 화면이 1초마다 들어와. 보이는 외국어 글자나 들리는 외국어를 자연스러운 한국어로 통역해 줘. 한국어로 말하면 상대 언어로 통역해.";
+        m.askHint = "\"이 메뉴 뭐라고 써 있어?\""; modes.add(m);
+
         m = new Mode("🎨", "재미", "그림·작품 평가 · 코디 점수", PURPLE);
         m.action = "평가해 줘"; m.actionPrompt = "사진 속 그림, 만들기 작품, 또는 옷차림을 다정한 심사위원처럼 100점 만점으로 점수 매기고, 잘한 점 하나, 더 좋아질 점 하나를 말해 줘.";
         m.liveSys = "너는 재밌는 심사위원이야. 웹캠 화면이 1초마다 들어와. 보여 주는 것을 재밌게 평가하고 칭찬해 줘.";
@@ -159,7 +167,12 @@ public class AiCamActivity extends Activity {
         getWindow().setNavigationBarColor(BG);
         defineModes();
         mode = modes.get(Math.min(prefs.getInt("mode", 0), modes.size() - 1));
-        tts = new TextToSpeech(this, s -> { if (s == TextToSpeech.SUCCESS) { tts.setLanguage(Locale.KOREAN); ttsReady = true; } });
+        tts = new TextToSpeech(this, s -> { if (s == TextToSpeech.SUCCESS) { tts.setLanguage(Locale.KOREAN); ttsReady = true; ttsReadyFlag = true; } });
+        tcore = new TCore(this, prefs, tts, new TCore.Ui() {
+            @Override public void log(String s) { AiCamActivity.this.log(s); }
+            @Override public void answer(String s) { runOnUiThread(() -> answer.setText(s)); }
+            @Override public void busy(boolean b) { runOnUiThread(AiCamActivity.this::updateInterp); }
+        });
         cam = makeCam(prefs.getInt("camSrc", 0));
         buildUi();
         selectMode(mode);
@@ -368,6 +381,7 @@ public class AiCamActivity extends Activity {
         shootRow = new LinearLayout(this);
         shootRow.setOrientation(LinearLayout.VERTICAL);
         col.addView(shootRow);
+        buildInterpRow(col);
         LinearLayout s1 = row(shootRow);
         View rec = tile(s1, "🔴", "녹화 시작", "누르면 시작 · 다시 누르면 끝", RED);
         recLabel = (TextView) ((LinearLayout) rec).getChildAt(1);
@@ -485,7 +499,84 @@ public class AiCamActivity extends Activity {
         watchBtn.setVisibility(m.watchPrompt == null ? View.INVISIBLE : View.VISIBLE);
         tutorRow.setVisibility(m.name.equals("AI 과외") ? View.VISIBLE : View.GONE);
         shootRow.setVisibility(m.name.equals("AI 촬영") ? View.VISIBLE : View.GONE);
+        if (interpRow != null) interpRow.setVisibility(m.name.equals("통역") ? View.VISIBLE : View.GONE);
+        if (!m.name.equals("통역") && tcore != null && tcore.interp.running) tcore.interp.stop();
         answer.setText(m.emoji + " " + m.name + " 모드예요. " + m.desc);
+    }
+
+    // ============================== 통역 (쟁부리 AI 안경 앱과 같은 기능) ==============================
+    static final float[] RATES = {0.9f, 1.0f, 1.3f, 1.6f};
+    static final String[] RATE_NAMES = {"천천히", "보통", "빠르게", "아주 빠르게"};
+    static final float[] GAINS = {1f, 2f, 3f, 4f};
+
+    private void buildInterpRow(LinearLayout col) {
+        interpRow = new LinearLayout(this);
+        interpRow.setOrientation(LinearLayout.VERTICAL);
+        interpRow.setVisibility(View.GONE);
+        col.addView(interpRow);
+        LinearLayout r1 = row(interpRow);
+        View cv = tile(r1, "🗣", "대화 통역", "외국인과 대화 · 번갈아 말하기", BLUE);
+        convoLabel = (TextView) ((LinearLayout) cv).getChildAt(1);
+        cv.setOnClickListener(v -> toggleInterp(false));
+        View lv = tile(r1, "📺", "듣기 통역", "뉴스·강의·영상을 계속 한국어로", PURPLE);
+        listenLabel = (TextView) ((LinearLayout) lv).getChildAt(1);
+        lv.setOnClickListener(v -> toggleInterp(true));
+        LinearLayout r2 = row(interpRow);
+        smallBtn(r2, "📜 통역 기록").setOnClickListener(v -> {
+            String h;
+            synchronized (tcore.historyBuf) { h = tcore.historyBuf.toString().trim(); }
+            new android.app.AlertDialog.Builder(this).setTitle("오늘 통역 기록")
+                    .setMessage(h.isEmpty() ? "아직 통역한 내용이 없어요." : h)
+                    .setPositiveButton("닫기", null)
+                    .setNeutralButton("복사", (d, w) -> {
+                        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("통역 기록", h));
+                        toast("복사했어요");
+                    }).show();
+        });
+        interpRow.addView(label("상대방 언어"));
+        String cur = prefs.getString("interpLang", "자동");
+        int sel = 0;
+        for (int i = 0; i < Interpreter.LANG_NAMES.length; i++) if (Interpreter.LANG_NAMES[i].equals(cur)) sel = i;
+        chips(interpRow, Interpreter.LANG_NAMES, 4, sel, i -> prefs.edit().putString("interpLang", Interpreter.LANG_NAMES[i]).apply());
+        sw(interpRow, "💡 대화 통역 때 '추천 대답'도 알려 주기", "interpSuggest", false);
+        sw(interpRow, "내 말 번역은 휴대폰 스피커로 크게", "interpSpeaker", true);
+        sw(interpRow, "듣기 통역은 요약해서", "interpSummary", false);
+        sw(interpRow, "듣기 통역 실시간 모드 (안 되면 자동으로 기존 방식)", "liveMode", true);
+        sw(interpRow, "블루투스 이어폰·안경 마이크 사용 (TV·상대방 소리는 휴대폰이 더 좋아요)", "interpGlassesMic", false);
+        sw(interpRow, "결제(유료) 키예요 → 더 빠르게 번역", "paidKey", false);
+        interpRow.addView(label("읽는 속도"));
+        float rt = prefs.getFloat("rate", 1.0f);
+        int rs = 1;
+        for (int i = 0; i < RATES.length; i++) if (Math.abs(RATES[i] - rt) < 0.01f) rs = i;
+        chips(interpRow, RATE_NAMES, 4, rs, i -> prefs.edit().putFloat("rate", RATES[i]).apply());
+        interpRow.addView(label("마이크 소리 키우기"));
+        float gn = prefs.getFloat("micGain", 3.0f);
+        int gs = 2;
+        for (int i = 0; i < GAINS.length; i++) if (Math.abs(GAINS[i] - gn) < 0.01f) gs = i;
+        String[] gnames = {"1배", "2배", "3배", "4배"};
+        chips(interpRow, gnames, 4, gs, i -> prefs.edit().putFloat("micGain", GAINS[i]).apply());
+        interpRow.addView(hintText("통역 중에는 카메라 라이브를 쓸 수 없어요. 끝내려면 같은 버튼을 다시 누르세요."));
+    }
+
+    private TextView hintText(String s) { TextView t = text(s, 12, SUB, false); t.setPadding(0, dp(8), 0, 0); return t; }
+
+    private void toggleInterp(boolean listen) {
+        saveKey();
+        if (tcore.interp.running) { tcore.interp.stop(); updateInterp(); return; }
+        if (key().isEmpty()) { toast("먼저 API 키를 넣어 주세요"); return; }
+        if (liveOn()) { toast("라이브를 먼저 끝내 주세요"); return; }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 3); return; }
+        stopLoops();
+        tcore.interp.start(listen);
+        updateInterp();
+    }
+
+    private void updateInterp() {
+        if (convoLabel == null || tcore == null) return;
+        boolean ir = tcore.interp.running;
+        convoLabel.setText(ir && !tcore.interp.listenMode ? "■ 통역 끝내기" : "대화 통역");
+        listenLabel.setText(ir && tcore.interp.listenMode ? "■ 통역 끝내기" : "듣기 통역");
     }
 
     // ============================== 동작 ==============================
@@ -866,7 +957,7 @@ public class AiCamActivity extends Activity {
         if (speak && prefs.getBoolean("speak", true)) say(s.replaceAll("^[^가-힣A-Za-z0-9]+", ""));
     }
 
-    private void say(String s) { if (liveOn() && live.isAudio()) return; if (ttsReady) { tts.setSpeechRate(1.05f); tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "a" + System.nanoTime()); } }
+    private void say(String s) { if (liveOn() && live.isAudio()) return; if (ttsReady) { tts.setSpeechRate(prefs.getFloat("rate", 1.0f) * 1.05f); tts.setLanguage(Locale.KOREAN); tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "a" + System.nanoTime()); } }
 
     private void waitSpeech(int sec) {
         long end = System.currentTimeMillis() + sec * 1000L;
