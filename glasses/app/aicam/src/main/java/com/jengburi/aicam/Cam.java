@@ -53,7 +53,7 @@ public class Cam implements CameraSource {
 
     public void start() {
         h.post(() -> {
-            if (helper != null) return;
+            if (helper != null || direct != null) return; // 이미 켜져 있음 (직접 연결 포함)
             try {
                 helper = new CameraHelper();
                 helper.setStateCallback(new ICameraHelper.StateCallback() {

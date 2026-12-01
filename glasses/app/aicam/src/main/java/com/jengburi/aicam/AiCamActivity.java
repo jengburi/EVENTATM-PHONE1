@@ -189,7 +189,9 @@ public class AiCamActivity extends Activity {
         List<String> need = new ArrayList<>();
         for (String p : new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO})
             if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) need.add(p);
+        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) need.add("android.permission.POST_NOTIFICATIONS");
         if (!need.isEmpty()) requestPermissions(need.toArray(new String[0]), 1);
+        bgH.postDelayed(bgTick, 3000);
     }
 
     // ---------- 삼성 카메라로 찍고 가져와서 하이라이트 ----------
@@ -307,12 +309,40 @@ public class AiCamActivity extends Activity {
     @Override protected void onPause() {
         super.onPause();
         saveKey();
+        // 화면을 꺼도 계속: 운전·통역·라이브·녹화·지켜보기 중이면 멈추지 않고 알림 서비스로 계속
+        if (prefs.getBoolean("bgRun", true) && active()) { refreshBg(); log("🌙 화면이 꺼져도 계속 동작해요"); return; }
         stopLoops();
         if (live != null) live.running = false;
         cam.stop();
     }
 
-    @Override protected void onDestroy() { if (tts != null) tts.shutdown(); super.onDestroy(); }
+    @Override protected void onDestroy() { BgService.stop(this); bgOn = false; if (tts != null) tts.shutdown(); super.onDestroy(); }
+
+    // ---------- 화면 꺼도 계속 (알림 서비스) ----------
+    private boolean bgOn;
+    private final android.os.Handler bgH = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable bgTick = new Runnable() { @Override public void run() { refreshBg(); bgH.postDelayed(this, 3000); } };
+
+    private boolean active() {
+        return driving || (tcore != null && tcore.interp.running) || liveOn() || (cam != null && cam.isRecording())
+                || autoShoot || watching || checking || cookWatch;
+    }
+
+    private String activeName() {
+        if (driving) return "🚦 운전 도우미";
+        if (tcore != null && tcore.interp.running) return "🌐 통역";
+        if (liveOn()) return "🎙 라이브";
+        if (cam != null && cam.isRecording()) return "🔴 녹화";
+        if (autoShoot) return "🤖 자동 촬영";
+        return "👀 지켜보기";
+    }
+
+    /** 무언가 동작 중이면 알림 서비스 켜기, 아니면 끄기 */
+    private void refreshBg() {
+        boolean want = prefs.getBoolean("bgRun", true) && active();
+        if (want && !bgOn) { BgService.start(this, activeName()); bgOn = true; }
+        else if (!want && bgOn) { BgService.stop(this); bgOn = false; }
+    }
 
     // ============================== 화면 ==============================
     private void buildUi() {
@@ -480,6 +510,7 @@ public class AiCamActivity extends Activity {
         st.addView(label("폰 카메라 녹화 (갤럭시는 4K를 30프레임까지만 허락해요)"));
         String[] rm = {"4K 30", "1080p 60", "4K 60 (실험)"};
         chips(st, rm, 3, prefs.getInt("recMode", 0), i -> { prefs.edit().putInt("recMode", i).apply(); if (prefs.getInt("camSrc", 0) == 1 || prefs.getInt("camSrc", 0) == 2) switchCam(prefs.getInt("camSrc", 0)); });
+        sw(st, "🌙 화면을 꺼도 계속 동작 (운전 도우미·통역·라이브·녹화·지켜보기 중일 때, 알림이 떠요)", "bgRun", true);
         Switch stabSw = sw(st, "📐 흔들림 보정 (폰 카메라: 기기 보정 · 웹캠 직접 연결: 화면 보정, 가장자리 8% 잘림)", "stab", true);
         stabSw.setOnCheckedChangeListener((v, on) -> { prefs.edit().putBoolean("stab", on).apply(); switchCam(prefs.getInt("camSrc", 0)); toast(on ? "흔들림 보정을 켰어요" : "흔들림 보정을 껐어요"); });
         st.addView(label("과외 학생 수준"));
@@ -591,6 +622,7 @@ public class AiCamActivity extends Activity {
         stopLoops();
         tcore.interp.start(listen);
         updateInterp();
+        bgH.postDelayed(this::refreshBg, 500);
     }
 
     private void updateInterp() {
@@ -927,6 +959,7 @@ public class AiCamActivity extends Activity {
         log("🚦 운전 도우미 시작");
         say("신호 알림을 시작할게요. 판단은 직접 해 주세요.");
         new Thread(this::driveLoop).start();
+        refreshBg();
     }
 
     private void stopDrive() {
@@ -1151,6 +1184,7 @@ public class AiCamActivity extends Activity {
         stopLoops();
         if (ttsReady) tts.stop();
         liveLabel.setText("■ 라이브 끝내기");
+        bgH.postDelayed(this::refreshBg, 800);
         answer.setText("라이브 연결 중…");
         final java.util.LinkedList<String> lines = new java.util.LinkedList<>();
         live = new LiveSession(this, prefs, cam, this::log, new LiveSession.Ui() {
@@ -1294,6 +1328,7 @@ public class AiCamActivity extends Activity {
         if (cam.isRecording()) { cam.stopRecording(); return; }
         if (autoShoot) { toast("자동 촬영 중이에요. 먼저 자동 촬영을 꺼 주세요"); return; }
         recLabel.setText("■ 녹화 끝내기");
+        bgH.postDelayed(this::refreshBg, 1500);
         cam.startRecording(this, "AI캠", "aicam_" + stamp(), true, (uri, err) -> runOnUiThread(() -> {
             recLabel.setText("녹화 시작");
             if (err != null) { toast(err); log(err); }
