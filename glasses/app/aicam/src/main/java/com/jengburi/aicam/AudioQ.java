@@ -53,14 +53,16 @@ public class AudioQ {
     @SuppressLint("MissingPermission")
     public static void stream(Context ctx, boolean glassesMic, Running running, ChunkSink sink, LogSink log) {
         AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        glassesMic = glassesMic || MicPick.bt(ctx);
         boolean sco = glassesMic && useGlassesMic(am, log);
         AudioRecord rec = null;
         try {
             int min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
             rec = new AudioRecord(sco ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.MIC,
                     RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, RATE * 2));
+            String mic = sco ? "블루투스" : MicPick.apply(ctx, rec);
             rec.startRecording();
-            log.log((sco ? "안경" : "휴대폰") + " 마이크로 계속 듣는 중…");
+            log.log("🎤 " + mic + " 마이크로 계속 듣는 중…");
             int frame = RATE / 10;
             short[] buf = new short[frame];
             ByteArrayOutputStream chunk = new ByteArrayOutputStream();
@@ -151,6 +153,7 @@ public class AudioQ {
     @SuppressLint("MissingPermission")
     public static byte[] record(Context ctx, boolean glassesMic, int waitSec, int maxSec, LogSink log) {
         AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        glassesMic = glassesMic || MicPick.bt(ctx);
         boolean sco = glassesMic && useGlassesMic(am, log);
         boolean scoDead = false;
         AudioRecord rec = null;
@@ -160,8 +163,9 @@ public class AudioQ {
                     RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, RATE));
             cancel = false;
             beep(sco);
+            String mic = sco ? "블루투스" : MicPick.apply(ctx, rec);
             rec.startRecording();
-            log.log((sco ? "안경" : "휴대폰") + " 마이크로 듣는 중… 말씀하세요");
+            log.log("🎤 " + mic + " 마이크로 듣는 중… 말씀하세요");
 
             int frame = RATE / 10; // 100ms
             short[] buf = new short[frame];

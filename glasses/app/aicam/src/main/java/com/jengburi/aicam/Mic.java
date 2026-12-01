@@ -23,6 +23,7 @@ public class Mic {
             int min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
             rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, Math.max(min, RATE));
+            try { TCore tc = TCore.get(null); if (tc != null && !MicPick.bt(tc.ctx)) MicPick.apply(tc.ctx, rec); } catch (Throwable ignored) { }
             cancel = false;
             try { ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_MUSIC, 80); tg.startTone(ToneGenerator.TONE_PROP_BEEP, 160); Thread.sleep(220); tg.release(); } catch (Exception ignored) { }
             rec.startRecording();

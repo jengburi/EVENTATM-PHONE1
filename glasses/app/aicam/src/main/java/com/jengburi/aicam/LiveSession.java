@@ -34,6 +34,7 @@ public class LiveSession {
     public interface Ui { void onText(String who, String text); void onState(String s); }
 
     private final Context ctx;
+    private boolean btOn;
     private final SharedPreferences prefs;
     private final CameraSource cam;
     private final LogSink log;
@@ -108,8 +109,10 @@ public class LiveSession {
             if (audioOut) startPlayer();
             int rate = 16000, frame = rate / 10;
             int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
+            btOn = MicPick.startBt(ctx);
+            rec = new AudioRecord(btOn ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2));
+            log.log("🎤 라이브 마이크: " + (btOn ? "블루투스" : MicPick.apply(ctx, rec)));
             rec.startRecording();
             short[] buf = new short[frame];
             while (running) {
@@ -149,6 +152,7 @@ public class LiveSession {
         } finally {
             running = false;
             if (rec != null) { try { rec.stop(); } catch (Exception ignored) { } rec.release(); }
+            if (btOn) MicPick.stopBt(ctx);
             try { if (ws != null) ws.close(1000, "bye"); } catch (Exception ignored) { }
             if (player != null) { try { player.stop(); player.release(); } catch (Exception ignored) { } player = null; }
 

@@ -373,7 +373,9 @@ public class PhoneCam implements CameraSource {
                 if (recUri == null) { cb.done(null, "저장할 곳을 만들지 못했어요"); return; }
                 recFd = ctx.getContentResolver().openFileDescriptor(recUri, "w");
                 rec = Build.VERSION.SDK_INT >= 31 ? new MediaRecorder(ctx) : new MediaRecorder();
-                if (audio) rec.setAudioSource(MediaRecorder.AudioSource.MIC);
+                recBt = audio && MicPick.startBt(ctx);
+                if (audio) rec.setAudioSource(recBt ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.MIC);
+                if (audio) log.log("🎤 녹화 마이크: " + (recBt ? "블루투스" : MicPick.apply(ctx, rec)));
                 rec.setVideoSource(MediaRecorder.VideoSource.SURFACE);
                 rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
                 rec.setOutputFile(recFd.getFileDescriptor());
@@ -421,8 +423,11 @@ public class PhoneCam implements CameraSource {
         if (cb != null) cb.done(failed ? null : u, err);
     }
 
+    private boolean recBt;
+
     private void cleanupRec(boolean deleteFile) {
         recording = false;
+        if (recBt) { MicPick.stopBt(ctx); recBt = false; }
         try { if (rec != null) rec.release(); } catch (Exception ignored) { }
         try { if (recFd != null) recFd.close(); } catch (Exception ignored) { }
         if (deleteFile && recUri != null) { try { ctx.getContentResolver().delete(recUri, null, null); } catch (Exception ignored) { } }

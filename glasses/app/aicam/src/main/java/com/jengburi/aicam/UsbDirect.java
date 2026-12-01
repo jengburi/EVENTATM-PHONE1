@@ -313,7 +313,9 @@ public class UsbDirect {
             if (recUri == null) { cb.done(null, "저장할 곳을 만들지 못했어요"); return; }
             recFd = ctx.getContentResolver().openFileDescriptor(recUri, "w");
             rec = android.os.Build.VERSION.SDK_INT >= 31 ? new android.media.MediaRecorder(ctx) : new android.media.MediaRecorder();
-            if (audio) rec.setAudioSource(android.media.MediaRecorder.AudioSource.MIC);
+            recBt = audio && MicPick.startBt(ctx);
+            if (audio) rec.setAudioSource(recBt ? android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION : android.media.MediaRecorder.AudioSource.MIC);
+            if (audio) log.log("🎤 녹화 마이크: " + (recBt ? "블루투스" : MicPick.apply(ctx, rec)));
             rec.setVideoSource(android.media.MediaRecorder.VideoSource.SURFACE);
             rec.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4);
             rec.setOutputFile(recFd.getFileDescriptor());
@@ -368,7 +370,10 @@ public class UsbDirect {
         if (hh != null) hh.post(fin); else fin.run();
     }
 
+    private boolean recBt;
+
     private void cleanupRec(boolean deleteFile) {
+        if (recBt) { MicPick.stopBt(ctxRef); recBt = false; }
         try { if (rec != null) rec.release(); } catch (Exception ignored) { }
         try { if (recFd != null) recFd.close(); } catch (Exception ignored) { }
         if (deleteFile && recUri != null && ctxRef != null) { try { ctxRef.getContentResolver().delete(recUri, null, null); } catch (Exception ignored) { } }

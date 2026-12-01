@@ -510,6 +510,16 @@ public class AiCamActivity extends Activity {
         st.addView(label("폰 카메라 녹화 (갤럭시는 4K를 30프레임까지만 허락해요)"));
         String[] rm = {"4K 30", "1080p 60", "4K 60 (실험)"};
         chips(st, rm, 3, prefs.getInt("recMode", 0), i -> { prefs.edit().putInt("recMode", i).apply(); if (prefs.getInt("camSrc", 0) == 1 || prefs.getInt("camSrc", 0) == 2) switchCam(prefs.getInt("camSrc", 0)); });
+        st.addView(label("🎤 마이크 (통역·라이브·녹화 모두 적용)"));
+        chips(st, MicPick.NAMES, 2, prefs.getInt("micSrc", 0), i -> { prefs.edit().putInt("micSrc", i).apply(); toast("마이크: " + MicPick.NAMES[i] + (MicPick.find(this) == null && i != 0 ? " (지금 연결 안 됨 → 자동)" : "")); });
+        smallBtn(row(st), "🔍 연결된 마이크 보기").setOnClickListener(v -> {
+            android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+            StringBuilder sb = new StringBuilder();
+            for (android.media.AudioDeviceInfo d : am.getDevices(android.media.AudioManager.GET_DEVICES_INPUTS)) sb.append("• ").append(MicPick.label(d)).append('\n');
+            new android.app.AlertDialog.Builder(this).setTitle("지금 연결된 마이크")
+                    .setMessage(sb.length() == 0 ? "찾지 못했어요" : sb.toString().trim() + "\n\nDJI 마이크: 수신기를 USB로 꽂으면 'USB', 송신기를 폰 블루투스에 직접 연결하면 '블루투스'로 보여요.")
+                    .setPositiveButton("확인", null).show();
+        });
         sw(st, "🌙 화면을 꺼도 계속 동작 (운전 도우미·통역·라이브·녹화·지켜보기 중일 때, 알림이 떠요)", "bgRun", true);
         Switch stabSw = sw(st, "📐 흔들림 보정 (폰 카메라: 기기 보정 · 웹캠 직접 연결: 화면 보정, 가장자리 8% 잘림)", "stab", true);
         stabSw.setOnCheckedChangeListener((v, on) -> { prefs.edit().putBoolean("stab", on).apply(); switchCam(prefs.getInt("camSrc", 0)); toast(on ? "흔들림 보정을 켰어요" : "흔들림 보정을 껐어요"); });

@@ -125,6 +125,7 @@ public class LiveTranslator {
         core.log(useTts ? "🔊 번역은 폰 음성으로 읽어 줄게요" : "🔊 번역은 AI 목소리로 읽어 줄게요");
 
         AudioManager am = (AudioManager) core.ctx.getSystemService(Context.AUDIO_SERVICE);
+        glassesMic = glassesMic || MicPick.bt(core.ctx);
         boolean sco = glassesMic && AudioQ.useGlassesMic(am, core::log);
         AudioRecord rec = null;
         try {
@@ -132,6 +133,7 @@ public class LiveTranslator {
             int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
             rec = new AudioRecord(sco ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.MIC,
                     rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2));
+            core.log("🎤 마이크: " + (sco ? "블루투스" : MicPick.apply(core.ctx, rec)));
             rec.startRecording();
             short[] buf = new short[frame];
             float g = AudioQ.gain(core.ctx);
