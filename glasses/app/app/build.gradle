@@ -6,8 +6,8 @@ android {
         applicationId 'com.jengburi.glassesai'
         minSdk 29
         targetSdk 34
-        versionCode 58
-        versionName '3.7.0'
+        versionCode 59
+        versionName '4.0.0'
     }
     signingConfigs {
         fixedDebug {
