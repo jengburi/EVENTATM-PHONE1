@@ -371,8 +371,9 @@ public class LiveSession {
                                     ? new JSONObject().put("automaticActivityDetection", new JSONObject().put("disabled", true))
                                     : new JSONObject().put("automaticActivityDetection", new JSONObject()
                                             .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                                            .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH") // 말이 멈추면 서버도 빨리 '끝'으로 판단
                                             .put("prefixPaddingMs", 200)
-                                            .put("silenceDurationMs", 400)))
+                                            .put("silenceDurationMs", 300)))
                             .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sys + "\n항상 한국어로, 짧게 소리 내어 대답해."))))
                             .put("inputAudioTranscription", new JSONObject())
                             .put("contextWindowCompression", new JSONObject().put("slidingWindow", new JSONObject()));
@@ -472,7 +473,7 @@ public class LiveSession {
     static final double BARGE_RMS = 6000;
     private int loud, readErr, micTick, voicedRun;
     private boolean localVad, talking, manual, manualFailed, activity;
-    static final int MISS_MS = 5000;
+    static final int MISS_MS = 8000; // 서버가 내 말을 적은 글은 대답과 같이 늦게 오는 경우가 많아서 넉넉히
     private volatile long heardAt = 0, endTalkStart = 0;
     private volatile int msgCount = 0; private volatile boolean gotFirst;
     private volatile long endAt = 0; private volatile boolean nudged;
