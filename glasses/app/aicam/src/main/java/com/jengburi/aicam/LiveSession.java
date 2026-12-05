@@ -230,17 +230,13 @@ public class LiveSession {
                         log.log("🎤 어떤 방식으로도 마이크 소리가 0이에요 — 다른 앱(Claude 음성·녹음·통화·빅스비 등)이 마이크를 쓰고 있는지 확인해 주세요");
                         ui.onState("마이크 소리가 안 들어와요. 마이크를 쓰는 다른 앱을 끄고 라이브를 다시 켜 주세요");
                     }
-                    if (++micTick % 3 == 0) { // 0.3초마다 마이크 표시
-                        boolean listen = !aiSpeaking() || barge();
-                        ui.onMic(listen, (float) Math.min(1.0, level * curGain / 4000.0));
-                    }
                     // 웹캠 마이크는 멀어서 소리가 작음 → 통역과 같은 배율(설정 micGain, 기본 3배)로 키워서 보냄
                     // 휴대폰 통화 모드 마이크는 소리를 아주 작게 줌 (말해도 100 정도) → 자동으로 키움
                     float g = gain;
                     if (autoGain) {
                         double raw = level;
-                        if (!aiSpeaking()) env = raw > env ? env * 0.6 + raw * 0.4 : Math.max(60, env * 0.9995);
-                        g = (float) Math.max(1.0, Math.min(30.0, 2500.0 / Math.max(env, 60)));
+                        if (!aiSpeaking()) env = raw > env ? env * 0.7 + raw * 0.3 : Math.max(40, env * 0.997); // 바깥 바람·소음이 지나가면 다시 빨리 키움
+                        g = (float) Math.max(1.0, Math.min(30.0, 3000.0 / Math.max(env, 40)));
                         curGain = g;
                     }
                     for (int i = 0; i < n; i++) { int v = Math.round(buf[i] * g); buf[i] = (short) Math.max(-32768, Math.min(32767, v)); }
@@ -257,6 +253,10 @@ public class LiveSession {
                     if (!muted) noise = noise <= 0 ? level : (level < noise ? noise * 0.9 + level * 0.1 : noise * 0.998 + level * 0.002);
                     double th = Math.max(noise * 2.0, voiceMin);
                     boolean voiced = !muted && level > th;
+                    if (++micTick % 2 == 0) { // 0.2초마다 마이크 표시: 막대 3칸 = '말로 치는 기준' (어디서든 같은 뜻)
+                        boolean listen = !aiSpeaking() || barge();
+                        ui.onMic(listen, (float) Math.min(1.0, level / th * 3.0 / 8.0));
+                    }
                     if (!muted) peak = Math.max(peak, level);
                     if (now - diagAt >= 10000) { // 10초마다 소리 크기 기록 (감도 맞추기용)
                         if (diagAt > 0) log.log("🎤 10초 소리: 최대 " + (int) peak + " · 바닥 " + (int) noise + (autoGain ? " · 자동 " + Math.round(curGain) + "배" : "") + (aiSpeaking() ? " · AI 말하는 중" : ""));
