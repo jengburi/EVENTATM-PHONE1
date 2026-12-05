@@ -261,7 +261,11 @@ public class LiveSession {
                     }
                     if (!muted) peak = Math.max(peak, level);
                     if (now - diagAt >= 10000) { // 10초마다 소리 크기 기록 (감도 맞추기용)
-                        if (diagAt > 0) log.log("🎤 10초 소리: 최대 " + (int) peak + " · 바닥 " + (int) noise + (autoGain ? " · 자동 " + Math.round(curGain) + "배" : "") + (aiSpeaking() ? " · AI 말하는 중" : ""));
+                        WebSocket wq = ws;
+                        long qk = wq != null ? wq.queueSize() / 1024 : 0;
+                        if (diagAt > 0) log.log("🎤 10초 소리: 최대 " + (int) peak + " · 바닥 " + (int) noise + (autoGain ? " · 자동 " + Math.round(curGain) + "배" : "") + (aiSpeaking() ? " · AI 말하는 중" : "") + " · 서버 응답 " + msgCount + "개 · 못 보낸 것 " + qk + "KB");
+                        if (qk > 200) log.log("⚠️ 인터넷 올리기가 느려서 소리가 " + (qk / 43) + "초쯤 밀려 있어요 (와이파이가 약하면 데이터로 바꿔 보세요)");
+                        msgCount = 0;
                         diagAt = now; peak = 0;
                     }
                     // 말이 끝났는데 1.5초 안에 대답이 안 오면 "이제 대답해" 하고 재촉 (서버가 말 끝을 놓친 경우)
@@ -270,6 +274,7 @@ public class LiveSession {
                         sendJson("{\"clientContent\":{\"turns\":[],\"turnComplete\":true}}");
                         log.log("🎤 대답이 없어서 재촉했어요");
                     }
+                    if (endAt > 0 && now - endAt > 10000) { log.log("🎤 10초 넘게 대답이 없어요"); endAt = 0; }
                     if (!manual && !localVad) { sendAudio(pcm); continue; } // 서버가 다 판단: 소리 그대로
                     // 기본(gate): 내 말일 때만 진짜 소리, 아닐 땐 '조용함'을 보냄
                     // → 바깥 소음·바람을 서버가 말로 착각해서 대답을 끊거나(끼어들기) 늦게 하는 일이 없음
@@ -283,7 +288,8 @@ public class LiveSession {
                             if (gate) { for (byte[] b0 : pre) sendAudio(b0); pre.clear(); }
                         } else {
                             if (!voiced) voicedRun = 0;
-                            if (gate) sendAudio(quiet(buf, n, level)); // 완전 0 은 '소리 끊김'으로 여겨서 서버가 계속 기다림 → 아주 작은 진짜 소리로
+                            WebSocket wg = ws;
+                            if (gate && (wg == null || wg.queueSize() < 64000)) sendAudio(quiet(buf, n, level)); // 완전 0 은 '소리 끊김'으로 여겨서 서버가 계속 기다림 → 아주 작은 진짜 소리로
                         }
                     } else {
                         if (voiced) { lastVoice = now; voicedTotal++; }
@@ -400,6 +406,7 @@ public class LiveSession {
     private void handle(String text, CountDownLatch setup) {
         try {
             JSONObject j = new JSONObject(text);
+            msgCount++;
             if (j.has("setupComplete")) { ready = true; setup.countDown(); return; }
             if (j.has("error")) { log.log("라이브 오류: " + j.optJSONObject("error")); ui.onState("라이브 오류: " + j.optJSONObject("error").optString("message")); return; }
             if (j.has("goAway")) { log.log("라이브 서버가 곧 연결을 끊는대요 → 자동으로 다시 연결해요"); return; }
@@ -459,6 +466,7 @@ public class LiveSession {
     static final double BARGE_RMS = 6000;
     private int loud, readErr, micTick, voicedRun;
     private boolean localVad, talking, manual, manualFailed, activity;
+    private volatile int msgCount = 0;
     private volatile long endAt = 0; private volatile boolean nudged;
     private long talkStart = 0; private volatile int pendingEnds = 0; private int endMs = 700;
     private double noise;
@@ -524,12 +532,15 @@ public class LiveSession {
             long last = 0; int lastSig = 0;
             while (running) {
                 try {
-                    if (ready && !closed) {
+                    WebSocket w0 = ws;
+                    long q0 = w0 != null ? w0.queueSize() : 0;
+                    // 인터넷 올리기가 밀려 있거나, 내가 말하는 중·대답 기다리는 중이면 사진은 건너뜀 (목소리가 먼저)
+                    if (ready && !closed && q0 < 16000 && !talking && endAt == 0) {
                         byte[] jpg = small(cam.snapshot(70));
                         if (jpg != null) {
                             int sig = jpg.length / 512; // 대충 화면 변화 (크기가 비슷하면 그대로라고 봄)
                             long now = System.currentTimeMillis();
-                            if ((sig != lastSig && now - last >= 2000) || now - last >= 4000) {
+                            if ((sig != lastSig && now - last >= 2000) || now - last >= 5000) {
                                 lastSig = sig; last = now;
                                 sendJson(new JSONObject().put("realtimeInput", new JSONObject().put("video", new JSONObject()
                                         .put("data", Base64.encodeToString(jpg, Base64.NO_WRAP)).put("mimeType", "image/jpeg"))).toString());
