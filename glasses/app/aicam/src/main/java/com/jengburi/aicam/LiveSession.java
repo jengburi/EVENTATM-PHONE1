@@ -268,12 +268,6 @@ public class LiveSession {
                         msgCount = 0;
                         diagAt = now; peak = 0;
                     }
-                    // 말이 끝났는데 1.5초 안에 대답이 안 오면 "이제 대답해" 하고 재촉 (서버가 말 끝을 놓친 경우)
-                    if (!manual && localVad && endAt > 0 && !nudged && !talking && now - endAt > 1200 && !aiSpeaking()) {
-                        nudged = true;
-                        sendJson("{\"clientContent\":{\"turns\":[],\"turnComplete\":true}}");
-                        log.log("🎤 대답이 없어서 재촉했어요");
-                    }
                     if (endAt > 0 && now - endAt > 10000) { log.log("🎤 10초 넘게 대답이 없어요"); endAt = 0; }
                     if (!manual && !localVad) { sendAudio(pcm); continue; } // 서버가 다 판단: 소리 그대로
                     // 기본(gate): 내 말일 때만 진짜 소리, 아닐 땐 '조용함'을 보냄
@@ -351,7 +345,7 @@ public class LiveSession {
     }
 
     private boolean connect(String model, String sys) throws InterruptedException {
-        ready = false; closed = false;
+        ready = false; closed = false; gotFirst = false;
         final int myGen = ++connGen; // 예전 연결이 늦게 닫히면서 새 연결까지 끊는 문제 방지
         CountDownLatch setup = new CountDownLatch(1);
         final String[] err = {null};
@@ -424,6 +418,7 @@ public class LiveSession {
             if (in != null) student.append(in.optString("text"));
             JSONObject turn = sc.optJSONObject("modelTurn");
             if (turn != null) pendingEnds = 0;
+            if (turn != null && !gotFirst) { gotFirst = true; log.log("🤖 AI 첫 대답 받음 (연결 정상)"); }
             if (turn != null && endAt > 0) { log.log("🤖 대답 시작 (말 끝나고 " + String.format(java.util.Locale.US, "%.1f", (System.currentTimeMillis() - endAt) / 1000.0) + "초)"); endAt = 0; }
             if (turn != null) {
                 flushStudent();
@@ -466,7 +461,7 @@ public class LiveSession {
     static final double BARGE_RMS = 6000;
     private int loud, readErr, micTick, voicedRun;
     private boolean localVad, talking, manual, manualFailed, activity;
-    private volatile int msgCount = 0;
+    private volatile int msgCount = 0; private volatile boolean gotFirst;
     private volatile long endAt = 0; private volatile boolean nudged;
     private long talkStart = 0; private volatile int pendingEnds = 0; private int endMs = 700;
     private double noise;
