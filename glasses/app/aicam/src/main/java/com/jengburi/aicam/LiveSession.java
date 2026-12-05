@@ -165,7 +165,9 @@ public class LiveSession {
             if (!recOk) ui.onState("마이크를 시작하지 못했어요. 다른 앱(녹음·통화)을 끄고 다시 눌러 주세요");
             startFrames();
             short[] buf = new short[frame];
-            gain = voip ? 1f : AudioQ.gain(ctx); // 휴대폰·블루투스 마이크는 키우지 않음 (키우면 AI 목소리까지 크게 들어감)
+            gain = voip ? 1f : AudioQ.gain(ctx);
+            localVad = prefs.getBoolean("liveLocalVad", true);
+            talking = false; noise = 0; voicedRun = 0; pre.clear(); // 휴대폰·블루투스 마이크는 키우지 않음 (키우면 AI 목소리까지 크게 들어감)
             while (running) {
                 if (!connect(model, sys)) {
                     if (reconnects == 0) { resetModel(prefs); ui.onState("라이브 연결 실패 — 잠시 뒤 다시 눌러 주세요"); break; }
@@ -184,6 +186,7 @@ public class LiveSession {
                     } catch (Exception ignored) { }
                 }
                 // 오디오 루프는 읽고 보내기만 (사진은 따로 도는 스레드가 보냄)
+                talking = false; voicedRun = 0; pre.clear();
                 while (running && !closed) {
                     int n = rec.read(buf, 0, frame);
                     if (n <= 0) {
@@ -192,11 +195,11 @@ public class LiveSession {
                         continue;
                     }
                     readErr = 0;
+                    double level = rms(buf, n);
                     if (++micTick % 3 == 0) { // 0.3초마다 마이크 표시
                         boolean listen = !aiSpeaking() || barge();
-                        ui.onMic(listen, (float) Math.min(1.0, rms(buf, n) / 6000.0));
+                        ui.onMic(listen, (float) Math.min(1.0, level / 6000.0));
                     }
-                    double level = rms(buf, n);
                     // 웹캠 마이크는 멀어서 소리가 작음 → 통역과 같은 배율(설정 micGain, 기본 3배)로 키워서 보냄
                     for (int i = 0; i < n; i++) { int v = Math.round(buf[i] * gain); buf[i] = (short) Math.max(-32768, Math.min(32767, v)); }
                     byte[] pcm = Mic.bytes(buf, n);
@@ -206,8 +209,29 @@ public class LiveSession {
                         loud = barge() && level * gain >= BARGE_RMS ? loud + 1 : 0;
                         if (loud < 4) java.util.Arrays.fill(pcm, (byte) 0);
                     } else loud = 0;
-                    sendJson(new JSONObject().put("realtimeInput", new JSONObject().put("audio", new JSONObject()
-                            .put("data", Base64.encodeToString(pcm, Base64.NO_WRAP)).put("mimeType", "audio/pcm;rate=16000"))).toString());
+                    if (!localVad) { sendAudio(pcm); continue; }
+                    // ---- 휴대폰에서 직접 말 시작·끝 판단 → 말이 끝나면 바로 대답하게 ----
+                    boolean muted = aiSpeaking() && loud < 4;
+                    if (!muted) noise = noise <= 0 ? level : (level < noise ? noise * 0.9 + level * 0.1 : noise * 0.998 + level * 0.002);
+                    boolean voiced = !muted && level > Math.max(noise * 2.5, VOICE_MIN);
+                    long now = System.currentTimeMillis();
+                    if (!talking) {
+                        pre.addLast(pcm); while (pre.size() > 4) pre.removeFirst(); // 말 시작 직전 0.4초도 같이 보내기
+                        if (voiced && ++voicedRun >= 2) { // 0.2초 넘게 소리가 나면 말 시작
+                            talking = true; lastVoice = now;
+                            sendJson("{\"realtimeInput\":{\"activityStart\":{}}}");
+                            for (byte[] b : pre) sendAudio(b);
+                            pre.clear();
+                        } else if (!voiced) voicedRun = 0;
+                    } else {
+                        sendAudio(pcm);
+                        if (voiced) lastVoice = now;
+                        if (now - lastVoice >= END_SILENCE_MS) { // 0.7초 조용하면 말 끝 → 바로 대답
+                            talking = false; voicedRun = 0;
+                            sendJson("{\"realtimeInput\":{\"activityEnd\":{}}}");
+                            ui.onMic(false, 0);
+                        }
+                    }
                 }
                 try { ws.close(1000, "bye"); } catch (Exception ignored) { }
                 if (!running) break;
@@ -242,10 +266,12 @@ public class LiveSession {
                     JSONObject s = new JSONObject()
                             .put("model", "models/" + model)
                             .put("generationConfig", gen())
-                            .put("realtimeInputConfig", new JSONObject().put("automaticActivityDetection", new JSONObject()
-                                    .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
-                                    .put("prefixPaddingMs", 200)
-                                    .put("silenceDurationMs", 500)))
+                            .put("realtimeInputConfig", localVad
+                                    ? new JSONObject().put("automaticActivityDetection", new JSONObject().put("disabled", true))
+                                    : new JSONObject().put("automaticActivityDetection", new JSONObject()
+                                            .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                                            .put("prefixPaddingMs", 200)
+                                            .put("silenceDurationMs", 500)))
                             .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sys + "\n항상 한국어로, 짧게 소리 내어 대답해."))))
                             .put("inputAudioTranscription", new JSONObject())
                             .put("contextWindowCompression", new JSONObject().put("slidingWindow", new JSONObject()));
@@ -330,7 +356,20 @@ public class LiveSession {
     boolean barge() { return prefs.getBoolean("liveBarge", false); }
     /** 이 크기 이상이면 AI 가 말하는 중에도 사람 목소리로 보고 그대로 보냄 */
     static final double BARGE_RMS = 6000;
-    private int loud, readErr, micTick;
+    private int loud, readErr, micTick, voicedRun;
+    private boolean localVad, talking;
+    private double noise;
+    private long lastVoice;
+    private final java.util.ArrayDeque<byte[]> pre = new java.util.ArrayDeque<>();
+    static final double VOICE_MIN = 350;
+    static final int END_SILENCE_MS = 700;
+
+    private void sendAudio(byte[] pcm) {
+        try {
+            sendJson(new JSONObject().put("realtimeInput", new JSONObject().put("audio", new JSONObject()
+                    .put("data", Base64.encodeToString(pcm, Base64.NO_WRAP)).put("mimeType", "audio/pcm;rate=16000"))).toString());
+        } catch (Exception ignored) { }
+    }
     private static volatile boolean noThinkCfg;
     private float gain = 1f;
     private android.media.audiofx.AcousticEchoCanceler aec;
