@@ -1528,6 +1528,16 @@ public class AiCamActivity extends Activity {
                 String t = m.toString();
                 runOnUiThread(() -> status.setText(t));
             }
+            @Override public void onMissed() {
+                String msg = "못 들었어요. 한 번 더 말해 주세요";
+                String all;
+                synchronized (lines) { lines.add("🙉 " + msg); while (lines.size() > 8) lines.removeFirst(); all = String.join("\n\n", lines); }
+                runOnUiThread(() -> {
+                    answer.setText(all);
+                    // 라이브 중엔 say() 가 막혀 있어서 직접 말함 (말하는 동안은 마이크가 잠시 멈춰서 이 소리를 내 말로 듣지 않음)
+                    if (ttsReady) { tts.setLanguage(Locale.KOREAN); tts.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "miss" + System.nanoTime()); }
+                });
+            }
             @Override public void onPartial(String who, String soFar) {
                 // 말이 끝나기 전에도 지금까지 알아들은 글을 바로 보여 줌
                 String all;

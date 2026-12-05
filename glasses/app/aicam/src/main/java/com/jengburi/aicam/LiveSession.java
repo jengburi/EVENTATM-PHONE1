@@ -38,6 +38,8 @@ public class LiveSession {
         default void onPartial(String who, String soFar) { }
         /** 마이크 상태 (listening=지금 내 말을 듣는 중, level=소리 크기 0~1) */
         default void onMic(boolean listening, float level) { }
+        /** 말했는데 AI 가 대답을 못 했을 때 (다시 말해 달라고 안내) */
+        default void onMissed() { }
     }
 
     private final Context ctx;
@@ -268,7 +270,12 @@ public class LiveSession {
                         msgCount = 0;
                         diagAt = now; peak = 0;
                     }
-                    if (endAt > 0 && now - endAt > 10000) { log.log("🎤 10초 넘게 대답이 없어요"); endAt = 0; }
+                    // 말 끝나고 4초가 지나도 대답이 없으면 "못 들었어요, 한 번 더 말해 주세요" 알려 줌
+                    if (endAt > 0 && !talking && !aiSpeaking() && now - endAt > MISS_MS) {
+                        log.log("🎤 대답이 없어요 → '한 번 더 말해 주세요' 안내");
+                        endAt = 0;
+                        ui.onMissed();
+                    }
                     if (!manual && !localVad) { sendAudio(pcm); continue; } // 서버가 다 판단: 소리 그대로
                     // 기본(gate): 내 말일 때만 진짜 소리, 아닐 땐 '조용함'을 보냄
                     // → 바깥 소음·바람을 서버가 말로 착각해서 대답을 끊거나(끼어들기) 늦게 하는 일이 없음
@@ -461,6 +468,7 @@ public class LiveSession {
     static final double BARGE_RMS = 6000;
     private int loud, readErr, micTick, voicedRun;
     private boolean localVad, talking, manual, manualFailed, activity;
+    static final int MISS_MS = 4000;
     private volatile int msgCount = 0; private volatile boolean gotFirst;
     private volatile long endAt = 0; private volatile boolean nudged;
     private long talkStart = 0; private volatile int pendingEnds = 0; private int endMs = 700;
