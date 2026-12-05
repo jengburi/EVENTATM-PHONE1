@@ -209,27 +209,24 @@ public class LiveSession {
                         loud = barge() && level * gain >= BARGE_RMS ? loud + 1 : 0;
                         if (loud < 4) java.util.Arrays.fill(pcm, (byte) 0);
                     } else loud = 0;
-                    if (!localVad) { sendAudio(pcm); continue; }
-                    // ---- 휴대폰에서 직접 말 시작·끝 판단 → 말이 끝나면 바로 대답하게 ----
+                    // 소리는 항상 보냄 (서버가 말 시작·끝을 판단). 3.2.5 와 똑같이 동작하는 게 기본.
+                    sendAudio(pcm);
+                    if (!localVad) continue;
+                    // 보조: 휴대폰이 "말 끝"을 먼저 알아채면 서버에 바로 알려서 대답을 앞당김.
+                    // (휴대폰이 말소리를 못 알아채도 서버 판단은 그대로라 못 듣는 일은 없음)
                     boolean muted = aiSpeaking() && loud < 4;
                     if (!muted) noise = noise <= 0 ? level : (level < noise ? noise * 0.9 + level * 0.1 : noise * 0.998 + level * 0.002);
                     boolean voiced = !muted && level > Math.max(noise * 2.5, VOICE_MIN);
                     long now = System.currentTimeMillis();
                     if (!talking) {
-                        pre.addLast(pcm); while (pre.size() > 4) pre.removeFirst(); // 말 시작 직전 0.4초도 같이 보내기
-                        if (voiced && ++voicedRun >= 2) { // 0.2초 넘게 소리가 나면 말 시작
-                            talking = true; lastVoice = now;
-                            sendJson("{\"realtimeInput\":{\"activityStart\":{}}}");
-                            for (byte[] b : pre) sendAudio(b);
-                            pre.clear();
-                        } else if (!voiced) voicedRun = 0;
+                        if (voiced && ++voicedRun >= 2) { talking = true; lastVoice = now; log.log("🎤 말 시작 (소리 " + (int) level + " / 기준 " + (int) Math.max(noise * 2.5, VOICE_MIN) + ")"); }
+                        else if (!voiced) voicedRun = 0;
                     } else {
-                        sendAudio(pcm);
                         if (voiced) lastVoice = now;
-                        if (now - lastVoice >= END_SILENCE_MS) { // 0.7초 조용하면 말 끝 → 바로 대답
+                        if (now - lastVoice >= END_SILENCE_MS) {
                             talking = false; voicedRun = 0;
-                            sendJson("{\"realtimeInput\":{\"activityEnd\":{}}}");
-                            ui.onMic(false, 0);
+                            sendJson("{\"realtimeInput\":{\"audioStreamEnd\":true}}");
+                            log.log("🎤 말 끝 → 바로 대답 요청");
                         }
                     }
                 }
@@ -266,9 +263,7 @@ public class LiveSession {
                     JSONObject s = new JSONObject()
                             .put("model", "models/" + model)
                             .put("generationConfig", gen())
-                            .put("realtimeInputConfig", localVad
-                                    ? new JSONObject().put("automaticActivityDetection", new JSONObject().put("disabled", true))
-                                    : new JSONObject().put("automaticActivityDetection", new JSONObject()
+                            .put("realtimeInputConfig", new JSONObject().put("automaticActivityDetection", new JSONObject()
                                             .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                                             .put("prefixPaddingMs", 200)
                                             .put("silenceDurationMs", 500)))
