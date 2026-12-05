@@ -170,6 +170,9 @@ public class LiveSession {
             localVad = prefs.getBoolean("liveLocalVad", true);
             int sens = Math.max(0, Math.min(2, prefs.getInt("liveSens", 1)));
             voiceMin = SENS_MIN[sens];
+            manualFailed = false; manual = localVad; pendingEnds = 0;
+            endMs = manual ? 500 : END_SILENCE_MS;
+            log.log(manual ? "🎤 말 끝 판단: 휴대폰 (막대가 1~2칸으로 내려가고 0.5초 지나면 바로 대답)" : "🎤 말 끝 판단: 서버");
             log.log("🎤 주변 소음 설정: " + SENS_NAMES[sens] + " (소리 " + (int) voiceMin + " 넘으면 말로 인식)");
             talking = false; noise = 0; voicedRun = 0; pre.clear(); // 휴대폰·블루투스 마이크는 키우지 않음 (키우면 AI 목소리까지 크게 들어감)
             while (running) {
@@ -190,7 +193,8 @@ public class LiveSession {
                     } catch (Exception ignored) { }
                 }
                 // 오디오 루프는 읽고 보내기만 (사진은 따로 도는 스레드가 보냄)
-                talking = false; voicedRun = 0; pre.clear();
+                talking = false; voicedRun = 0; pre.clear(); activity = false; pendingEnds = 0;
+                if (manualFailed) endMs = END_SILENCE_MS;
                 while (running && !closed) {
                     int n = rec.read(buf, 0, frame);
                     if (n <= 0) {
@@ -248,30 +252,55 @@ public class LiveSession {
                         loud = barge() && level >= BARGE_RMS ? loud + 1 : 0;
                         if (loud < 4) java.util.Arrays.fill(pcm, (byte) 0);
                     } else loud = 0;
-                    // 소리는 항상 보냄 (서버가 말 시작·끝을 판단). 3.2.5 와 똑같이 동작하는 게 기본.
-                    sendAudio(pcm);
-                    if (!localVad) continue;
-                    // 보조: 휴대폰이 "말 끝"을 먼저 알아채면 서버에 바로 알려서 대답을 앞당김.
-                    // (휴대폰이 말소리를 못 알아채도 서버 판단은 그대로라 못 듣는 일은 없음)
                     boolean muted = aiSpeaking() && loud < 4;
-                    if (!muted) noise = noise <= 0 ? level : (level < noise ? noise * 0.9 + level * 0.1 : noise * 0.998 + level * 0.002);
-                    boolean voiced = !muted && level > Math.max(noise * 2.0, voiceMin);
                     long now = System.currentTimeMillis();
+                    if (!muted) noise = noise <= 0 ? level : (level < noise ? noise * 0.9 + level * 0.1 : noise * 0.998 + level * 0.002);
+                    double th = Math.max(noise * 2.0, voiceMin);
+                    boolean voiced = !muted && level > th;
                     if (!muted) peak = Math.max(peak, level);
                     if (now - diagAt >= 10000) { // 10초마다 소리 크기 기록 (감도 맞추기용)
                         if (diagAt > 0) log.log("🎤 10초 소리: 최대 " + (int) peak + " · 바닥 " + (int) noise + (autoGain ? " · 자동 " + Math.round(curGain) + "배" : "") + (aiSpeaking() ? " · AI 말하는 중" : ""));
                         diagAt = now; peak = 0;
                     }
+                    if (!manual) {
+                        // 서버가 말 시작·끝을 판단하는 방식: 소리는 항상 보냄
+                        sendAudio(pcm);
+                        if (!localVad) continue;
+                    }
+                    // ── 휴대폰이 판단: 막대 3칸 이상 = 말하는 중, 1~2칸으로 떨어지면 = 말 끝 → 바로 대답 ──
                     if (!talking) {
-                        if (voiced && ++voicedRun >= 2) { talking = true; lastVoice = now; voicedTotal = 2; log.log("🎤 말 시작 (소리 " + (int) level + " / 기준 " + (int) Math.max(noise * 2.0, voiceMin) + ")"); }
+                        if (manual) { pre.addLast(pcm); while (pre.size() > 5) pre.removeFirst(); } // 말 첫머리 0.5초 보관
+                        if (voiced && ++voicedRun >= 2) { talking = true; activity = false; lastVoice = now; talkStart = now; voicedTotal = 2; log.log("🎤 말 시작 (소리 " + (int) level + " / 기준 " + (int) th + ")"); }
                         else if (!voiced) voicedRun = 0;
                     } else {
-                        if (voiced) lastVoice = now;
-                        if (voiced) voicedTotal++;
-                        if (now - lastVoice >= END_SILENCE_MS) {
+                        if (voiced) { lastVoice = now; voicedTotal++; }
+                        if (manual) {
+                            if (!activity) {
+                                pre.addLast(pcm);
+                                // 0.4초 이상 말소리가 이어지면 그때 '말 시작'을 서버에 알림 (기침·물건 소리는 안 보냄)
+                                if (voicedTotal >= 4) {
+                                    activity = true;
+                                    sendJson("{\"realtimeInput\":{\"activityStart\":{}}}");
+                                    for (byte[] b0 : pre) sendAudio(b0);
+                                    pre.clear();
+                                }
+                            } else sendAudio(pcm);
+                        }
+                        boolean tooLong = now - talkStart > 25000; // 소음이 계속돼도 25초면 끊고 대답하게
+                        if (now - lastVoice >= endMs || tooLong) {
                             talking = false; voicedRun = 0;
-                            // 0.5초도 안 되는 짧은 소리(기침·물건 소리)는 '말'로 치지 않음 → 대답 요청 안 보냄
-                            if (voicedTotal >= 5) {
+                            if (manual) {
+                                if (activity) {
+                                    sendJson("{\"realtimeInput\":{\"activityEnd\":{}}}");
+                                    log.log("🎤 말 끝 → 바로 대답 요청" + (tooLong ? " (너무 길어서)" : ""));
+                                    if (++pendingEnds >= 3) { // 세 번 말해도 대답이 없으면 서버 판단 방식으로 바꿈
+                                        manual = false; manualFailed = true;
+                                        log.log("🎤 대답이 안 와서 '서버가 판단' 방식으로 바꿔서 다시 연결해요");
+                                        closed = true;
+                                    }
+                                }
+                                activity = false; pre.clear();
+                            } else if (voicedTotal >= 5) {
                                 sendJson("{\"realtimeInput\":{\"audioStreamEnd\":true}}");
                                 log.log("🎤 말 끝 → 바로 대답 요청");
                             }
@@ -312,7 +341,9 @@ public class LiveSession {
                     JSONObject s = new JSONObject()
                             .put("model", "models/" + model)
                             .put("generationConfig", gen())
-                            .put("realtimeInputConfig", new JSONObject().put("automaticActivityDetection", new JSONObject()
+                            .put("realtimeInputConfig", manual
+                                    ? new JSONObject().put("automaticActivityDetection", new JSONObject().put("disabled", true))
+                                    : new JSONObject().put("automaticActivityDetection", new JSONObject()
                                             .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                                             .put("prefixPaddingMs", 200)
                                             .put("silenceDurationMs", 500)))
@@ -364,6 +395,7 @@ public class LiveSession {
             // 내 말은 조각조각 보여 주면 타자 치듯 느려 보임 → 다 모아서 한 번에 보여 줌
             if (in != null) student.append(in.optString("text"));
             JSONObject turn = sc.optJSONObject("modelTurn");
+            if (turn != null) pendingEnds = 0;
             if (turn != null) {
                 flushStudent();
                 JSONArray parts = turn.optJSONArray("parts");
@@ -404,7 +436,8 @@ public class LiveSession {
     /** 이 크기 이상이면 AI 가 말하는 중에도 사람 목소리로 보고 그대로 보냄 */
     static final double BARGE_RMS = 6000;
     private int loud, readErr, micTick, voicedRun;
-    private boolean localVad, talking;
+    private boolean localVad, talking, manual, manualFailed, activity;
+    private long talkStart = 0; private volatile int pendingEnds = 0; private int endMs = 700;
     private double noise;
     private long lastVoice;
     private final java.util.ArrayDeque<byte[]> pre = new java.util.ArrayDeque<>();
