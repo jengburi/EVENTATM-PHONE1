@@ -1516,6 +1516,13 @@ public class AiCamActivity extends Activity {
                 if (ai && !live.isAudio() && prefs.getBoolean("speak", true)) say(t);
             }
             @Override public void onState(String s) { runOnUiThread(() -> { status.setText(s); log(s); }); }
+            @Override public void onMic(boolean listening, float level) {
+                int bars = Math.round(level * 8);
+                StringBuilder m = new StringBuilder(listening ? "🎤 듣는 중  " : "🔈 AI가 말하는 중  ");
+                if (listening) for (int i = 0; i < 8; i++) m.append(i < bars ? '▮' : '▯');
+                String t = m.toString();
+                runOnUiThread(() -> status.setText(t));
+            }
             @Override public void onPartial(String who, String soFar) {
                 // 말이 끝나기 전에도 지금까지 알아들은 글을 바로 보여 줌
                 String all;

@@ -36,6 +36,8 @@ public class LiveSession {
         void onState(String s);
         /** 말하는 중간중간 지금까지의 글 (화면에 바로 보여 주기용) */
         default void onPartial(String who, String soFar) { }
+        /** 마이크 상태 (listening=지금 내 말을 듣는 중, level=소리 크기 0~1) */
+        default void onMic(boolean listening, float level) { }
     }
 
     private final Context ctx;
@@ -190,6 +192,10 @@ public class LiveSession {
                         continue;
                     }
                     readErr = 0;
+                    if (++micTick % 3 == 0) { // 0.3초마다 마이크 표시
+                        boolean listen = !aiSpeaking() || barge();
+                        ui.onMic(listen, (float) Math.min(1.0, rms(buf, n) / 6000.0));
+                    }
                     double level = rms(buf, n);
                     // 웹캠 마이크는 멀어서 소리가 작음 → 통역과 같은 배율(설정 micGain, 기본 3배)로 키워서 보냄
                     for (int i = 0; i < n; i++) { int v = Math.round(buf[i] * gain); buf[i] = (short) Math.max(-32768, Math.min(32767, v)); }
@@ -279,6 +285,7 @@ public class LiveSession {
             if (sc == null) return;
             if (sc.optBoolean("interrupted")) log.log("라이브: AI 말이 끊김 (끼어들기 감지)");
             if (sc.optBoolean("interrupted") && player != null) { // 학생이 말을 끊으면 선생님 목소리 멈춤
+                playQ.clear();
                 try { player.pause(); player.flush(); player.play(); written = (player.getPlaybackHeadPosition() & 0xFFFFFFFFL) * 2; } catch (Exception ignored) { }
             }
             JSONObject in = sc.optJSONObject("inputTranscription");
@@ -294,8 +301,8 @@ public class LiveSession {
                     JSONObject inline = p.optJSONObject("inlineData");
                     if (inline != null && player != null) {
                         byte[] pcm = Base64.decode(inline.optString("data"), Base64.DEFAULT);
-                        player.write(pcm, 0, pcm.length);
-                        written += pcm.length;
+                        // 바로 재생하지 않고 대기열에 넣기 → 받는 쪽이 막히지 않아 글자가 바로바로 옴
+                        playQ.offer(pcm);
                     }
                 }
             }
@@ -317,13 +324,13 @@ public class LiveSession {
         if (!s.isEmpty()) ui.onText("student", s);
     }
 
-    private long written = 0, quietUntil = 0;
-    static final int TAIL_MS = 450;
+    private volatile long written = 0, quietUntil = 0;
+    static final int TAIL_MS = 300;
     private boolean phoneOnly;
     boolean barge() { return prefs.getBoolean("liveBarge", false); }
     /** 이 크기 이상이면 AI 가 말하는 중에도 사람 목소리로 보고 그대로 보냄 */
     static final double BARGE_RMS = 6000;
-    private int loud, readErr;
+    private int loud, readErr, micTick;
     private static volatile boolean noThinkCfg;
     private float gain = 1f;
     private android.media.audiofx.AcousticEchoCanceler aec;
@@ -360,7 +367,7 @@ public class LiveSession {
                         if (jpg != null) {
                             int sig = jpg.length / 512; // 대충 화면 변화 (크기가 비슷하면 그대로라고 봄)
                             long now = System.currentTimeMillis();
-                            if (sig != lastSig || now - last >= 2000) {
+                            if ((sig != lastSig && now - last >= 2000) || now - last >= 4000) {
                                 lastSig = sig; last = now;
                                 sendJson(new JSONObject().put("realtimeInput", new JSONObject().put("video", new JSONObject()
                                         .put("data", Base64.encodeToString(jpg, Base64.NO_WRAP)).put("mimeType", "image/jpeg"))).toString());
@@ -412,6 +419,7 @@ public class LiveSession {
         if (o != null && o.getAsBoolean()) { quietUntil = System.currentTimeMillis() + TAIL_MS; return true; }
         if (player == null) return System.currentTimeMillis() < quietUntil;
         long now = System.currentTimeMillis();
+        if (!playQ.isEmpty()) { quietUntil = now + TAIL_MS; return true; }
         try {
             long played = player.getPlaybackHeadPosition() & 0xFFFFFFFFL;
             if (written / 2 > played + 480) { quietUntil = now + TAIL_MS; return true; }
@@ -426,7 +434,25 @@ public class LiveSession {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                 .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                .setBufferSizeInBytes(rate * 2 * 2).setTransferMode(AudioTrack.MODE_STREAM).build();
+                .setBufferSizeInBytes(Math.max(AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT) * 2, rate)).setTransferMode(AudioTrack.MODE_STREAM).build();
         player.play();
+        written = 0;
+        playQ.clear();
+        final AudioTrack p = player;
+        Thread t = new Thread(() -> {
+            while (running && player == p) {
+                try {
+                    byte[] pcm = playQ.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    if (pcm == null) continue;
+                    p.write(pcm, 0, pcm.length); // 여기서만 기다림 (재생 속도에 맞춰)
+                    written += pcm.length;
+                } catch (InterruptedException e) { return; }
+                catch (Exception ignored) { }
+            }
+        }, "live-play");
+        t.setPriority(Thread.MAX_PRIORITY);
+        t.start();
     }
+
+    private final java.util.concurrent.LinkedBlockingQueue<byte[]> playQ = new java.util.concurrent.LinkedBlockingQueue<>();
 }
