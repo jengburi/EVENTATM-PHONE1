@@ -71,6 +71,7 @@ public class AppCore {
     private AppCore(Context ctx) {
         this.ctx = ctx;
         prefs = ctx.getSharedPreferences("glassesai", Context.MODE_PRIVATE);
+        Claude.init(prefs);
         ble = new GlassesBle(ctx, this::log);
         wifi = new GlassesWifi(ctx, this::log);
         tts = new TextToSpeech(ctx, s -> {
@@ -728,7 +729,7 @@ public class AppCore {
     String askSpokenRaw(String prompt, byte[] jpeg, byte[] wav) throws Exception { return askSpoken(prompt, jpeg, wav); }
 
     String askModel(String prompt, byte[] jpeg, byte[] wav) throws Exception {
-        log("Gemini에게 물어보는 중…");
+        log((Claude.on() && wav == null ? "Claude" : "Gemini") + "에게 물어보는 중…");
         Gemini.lastFallbackModel = null;
         String a = Gemini.askWithRetry(key(), models(), prompt, jpeg, wav, this::log);
         String fb = Gemini.lastFallbackModel;
@@ -871,7 +872,7 @@ public class AppCore {
             else if (q != null && q.wav != null) { prompt += AUDIO_HINT; wav = q.wav; }
             String ql = q == null ? null : q.label();
             if (turn == 0) say("분석 중이에요");
-            log("Gemini에게 물어보는 중… (" + modeName + (ql != null ? ", " + ql : "") + ")");
+            log((Claude.on() ? "Claude" : "Gemini") + "에게 물어보는 중… (" + modeName + (ql != null ? ", " + ql : "") + ")");
             Gemini.lastFallbackModel = null;
             String a = askSpokenRaw(prompt, jpeg, wav);
             if (a.contains("[끝]")) { say("알겠어요"); return; }

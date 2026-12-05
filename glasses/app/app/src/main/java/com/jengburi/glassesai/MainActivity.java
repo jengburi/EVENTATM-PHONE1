@@ -47,6 +47,8 @@ public class MainActivity extends Activity implements AppCore.Ui {
     static final float[] GAINS = {1f, 2f, 3f, 4f};
 
     private AppCore core;
+    private EditText claudeKeyEdit, claudeModelEdit;
+    private TextView claudeStatus;
     private EditText keyEdit, modelEdit, promptEdit, triggerEdit, playEdit, nextEdit, prevEdit, wakeEdit, uploadUrlEdit, uploadKeyEdit, destEdit, chatEdit;
     private CompoundButton wakeBox, uploadBox, speakerBox, summaryBox, interpMicBox, liveBox, paidBox, suggestBox;
     private CompoundButton voiceBox, mediaBox, followBox, galleryBox, geminiEarBox, glassesMicBox, smartBox, smartFollowBox;
@@ -927,6 +929,31 @@ public class MainActivity extends Activity implements AppCore.Ui {
         modelEdit = edit(s1);
         paidBox = sw(s1, "결제한 키 사용 중 (통역·대답 더 빠르게)", "paidKey", false);
 
+        // Claude API 키
+        LinearLayout sc = fold(col, "sparkle", T_ORANGE, "Claude API 키 · 모델", "켜면 사진·질문 대답을 Claude가 해요", false);
+        sc.addView(hint("Claude Console(console.anthropic.com) → API 키 받기에서 만든 sk-ant- 로 시작하는 키를 넣어 주세요. 음성 듣기·통역·라이브는 계속 Gemini가 해요. Claude가 실패하면 자동으로 Gemini가 대답해요."));
+        sw(sc, "Claude로 대답하기 (사진 설명·질문 대답)", "claudeOn", false);
+        claudeStatus = text("", 13, SUB, true);
+        claudeStatus.setPadding(0, dp(6), 0, 0);
+        sc.addView(claudeStatus);
+        sc.addView(label("Claude API 키"));
+        claudeKeyEdit = edit(sc);
+        claudeKeyEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        LinearLayout ckr = new LinearLayout(this);
+        ckr.setPadding(0, dp(8), 0, 0);
+        sc.addView(ckr);
+        chip(ckr, "eye", "키 보기").setOnClickListener(v -> {
+            boolean hidden = (claudeKeyEdit.getInputType() & InputType.TYPE_TEXT_VARIATION_PASSWORD) == InputType.TYPE_TEXT_VARIATION_PASSWORD;
+            claudeKeyEdit.setInputType(InputType.TYPE_CLASS_TEXT | (hidden ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            claudeKeyEdit.setSelection(claudeKeyEdit.getText().length());
+        });
+        chip(ckr, "save", "저장").setOnClickListener(v -> { saveFields(); updateClaudeStatus(); toast("저장했어요"); });
+        chip(ckr, "check", "키 테스트").setOnClickListener(v -> testClaudeKey());
+        sc.addView(label("Claude 모델 이름"));
+        claudeModelEdit = edit(sc);
+        claudeModelEdit.setHint(Claude.DEFAULT_MODEL);
+        sc.addView(hint("claude-opus-5-5 (기본, 똑똑함) · claude-sonnet-5-5 (중간) · claude-haiku-5-5 (가장 빠르고 저렴)"));
+
         // 호출어
         LinearLayout s3 = fold(col, "mic", T_ORANGE, "호출어 바꾸기", null, false);
         s3.addView(hint("휴대폰이 계속 듣다가 호출어가 들리면 AI가 깨어나요. \"쟁부리야, 오늘 날씨 어때?\"처럼 이어서 말해도 돼요. 안경 대기가 켜져 있어야 해요."));
@@ -1035,6 +1062,8 @@ public class MainActivity extends Activity implements AppCore.Ui {
     private void loadFields() {
         keyEdit.setText(core.prefs.getString("key", ""));
         modelEdit.setText(core.models());
+        claudeKeyEdit.setText(Claude.key());
+        claudeModelEdit.setText(core.prefs.getString("claudeModel", ""));
         uploadUrlEdit.setText(core.prefs.getString("uploadUrl", ""));
         uploadKeyEdit.setText(core.prefs.getString("uploadKey", ""));
         wakeEdit.setText(core.prefs.getString("wakeWord", "쟁부리야"));
@@ -1061,6 +1090,7 @@ public class MainActivity extends Activity implements AppCore.Ui {
         camChips.select(core.usbMode() ? 1 : 0, false);
         updateKcal();
         updateKeyStatus();
+        updateClaudeStatus();
         updateRemote();
     }
 
@@ -1068,6 +1098,8 @@ public class MainActivity extends Activity implements AppCore.Ui {
         if (keyEdit == null) return;
         core.prefs.edit()
                 .putString("key", keyEdit.getText().toString().replaceAll("\\s", ""))
+                .putString("claudeKey", Claude.cleanKey(claudeKeyEdit.getText().toString()))
+                .putString("claudeModel", claudeModelEdit.getText().toString().trim())
                 .putString("uploadUrl", uploadUrlEdit.getText().toString().trim())
                 .putString("wakeWord", wakeEdit.getText().toString().trim().isEmpty() ? "쟁부리야" : wakeEdit.getText().toString().trim())
                 .putString("uploadKey", uploadKeyEdit.getText().toString().trim())
@@ -1235,6 +1267,44 @@ public class MainActivity extends Activity implements AppCore.Ui {
         String shown = k.length() > 10 ? k.substring(0, 5) + "…" + k.substring(k.length() - 4) : k;
         keyStatus.setText("🔑 저장된 키: " + shown + "  (" + k.length() + "글자)");
         keyStatus.setTextColor(TXT);
+    }
+
+    private void updateClaudeStatus() {
+        if (claudeStatus == null) return;
+        String k = Claude.key();
+        if (k.isEmpty()) { claudeStatus.setText("Claude 키가 없어요 (Gemini만 사용)"); claudeStatus.setTextColor(SUB); return; }
+        String shown = k.length() > 14 ? k.substring(0, 10) + "…" + k.substring(k.length() - 4) : k;
+        claudeStatus.setText("🔑 Claude 키: " + shown + (Claude.on() ? "  · 켜짐 (" + Claude.model() + ")" : "  · 꺼짐"));
+        claudeStatus.setTextColor(TXT);
+    }
+
+    /** Claude 키를 저장하고 짧게 물어봐서 되는지 확인 */
+    private void testClaudeKey() {
+        String k = Claude.cleanKey(claudeKeyEdit.getText().toString());
+        claudeKeyEdit.setText(k);
+        saveFields();
+        if (k.isEmpty()) { toast("Claude 키를 먼저 넣어 주세요"); return; }
+        claudeStatus.setText("⏳ Claude 키 확인 중…");
+        final String model = Claude.model();
+        new Thread(() -> {
+            String msg; int color;
+            try {
+                String a = Claude.ask(k, model, "'연결 성공'이라고만 답해.", null);
+                msg = "✅ Claude 키가 잘 돼요! (" + model + ") " + a.trim();
+                color = GREEN;
+            } catch (Exception e) {
+                String m = String.valueOf(e.getMessage());
+                String why = m.contains(" 401") ? "키가 틀렸거나 잘렸어요. Claude Console에서 다시 복사해 주세요."
+                        : m.toLowerCase().contains("credit") ? "키는 맞는데 크레딧이 부족해요. Console 결제 화면을 확인해 주세요."
+                        : m.contains(" 404") ? "키는 맞는데 모델 이름이 없어요. 모델 칸을 비우면 기본(" + Claude.DEFAULT_MODEL + ")을 써요."
+                        : m.contains(" 429") ? "키는 맞는데 사용 한도에 걸렸어요. 잠시 후 다시 해 보세요."
+                        : "인터넷 연결이나 키를 확인해 주세요.";
+                msg = "❌ " + why + "\n(" + (m.length() > 120 ? m.substring(0, 120) : m) + ")";
+                color = RED;
+            }
+            String fm = msg; int fc = color;
+            runOnUiThread(() -> { claudeStatus.setText(fm); claudeStatus.setTextColor(fc); });
+        }).start();
     }
 
     /** 키를 저장하고 Gemini에 짧게 물어봐서 되는지 확인 */

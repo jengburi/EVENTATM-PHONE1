@@ -90,7 +90,8 @@ public class AiCamActivity extends Activity {
     private volatile boolean autoShoot;
     private int clips = 0;
     static final int[] CLIP_SEC = {5, 7, 10, 15};
-    private EditText keyEdit, modelEdit;
+    private EditText keyEdit, modelEdit, claudeKeyEdit, claudeModelEdit;
+    private TextView claudeStatus;
     private final StringBuilder logBuf = new StringBuilder();
     private final List<TextView> modeChips = new ArrayList<>();
 
@@ -174,6 +175,7 @@ public class AiCamActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("aicam", MODE_PRIVATE);
+        Claude.init(prefs);
         showAgreementOnce();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setStatusBarColor(BG);
@@ -627,6 +629,17 @@ public class AiCamActivity extends Activity {
                     .setPositiveButton("확인", null).show();
         });
 
+        LinearLayout lm = card(st);
+        lm.addView(text("라이브 대화 모델", 15, TXT, true));
+        TextView lmName = text(LiveSession.currentModel(this, prefs), 13, SUB, false);
+        lmName.setPadding(0, dp(4), 0, 0);
+        lm.addView(lmName);
+        smallBtn(row(lm), "다시 고르기").setOnClickListener(v -> {
+            LiveSession.resetModel(prefs);
+            lmName.setText(LiveSession.currentModel(this, prefs));
+            toast("다음 라이브 때 가장 알맞은 모델을 새로 골라요");
+        });
+
         LinearLayout lv = card(st);
         lv.addView(text("과외 학생 수준", 15, TXT, true));
         chips(lv, LEVELS, 3, prefs.getInt("level", 2), i -> prefs.edit().putInt("level", i).apply());
@@ -646,6 +659,26 @@ public class AiCamActivity extends Activity {
         LinearLayout mf = fold(st, "sparkle", T_BLUE, "모델", null, false);
         modelEdit = edit(mf);
         modelEdit.setText(prefs.getString("model", "gemini-3.8-flash, gemini-flash-lite-latest"));
+        LinearLayout cf = fold(st, "sparkle", T_ORANGE, "Claude API 키", "켜면 사진·질문 대답을 Claude가 해요", false);
+        cf.addView(text("console.anthropic.com 에서 받은 sk-ant- 키를 넣어 주세요. 라이브 대화·통역·영상은 계속 Gemini가 해요. Claude가 실패하면 자동으로 Gemini가 대답해요.", 12, SUB, false));
+        sw(cf, "Claude로 대답하기", "claudeOn", false);
+        claudeStatus = text("", 13, SUB, true);
+        claudeStatus.setPadding(0, dp(4), 0, 0);
+        cf.addView(claudeStatus);
+        cf.addView(label("Claude API 키 (안경 앱에 넣었으면 '안경 앱 키'로 가져와요)"));
+        claudeKeyEdit = edit(cf);
+        claudeKeyEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        claudeKeyEdit.setText(Claude.key());
+        LinearLayout ckr = row(cf);
+        smallBtn(ckr, "붙여넣기").setOnClickListener(v -> pasteClaudeKey());
+        smallBtn(ckr, "저장").setOnClickListener(v -> { saveKey(); updateClaude(); toast("저장했어요"); });
+        smallBtn(ckr, "테스트").setOnClickListener(v -> testClaudeKey());
+        cf.addView(label("Claude 모델 (비우면 " + Claude.DEFAULT_MODEL + ")"));
+        claudeModelEdit = edit(cf);
+        claudeModelEdit.setHint(Claude.DEFAULT_MODEL);
+        claudeModelEdit.setText(prefs.getString("claudeModel", ""));
+        cf.addView(text("claude-opus-5-5 (기본) · claude-sonnet-5-5 · claude-haiku-5-5 (가장 빠르고 저렴)", 12, SUB, false));
+        updateClaude();
         LinearLayout lg = fold(st, "meeting", T_ORANGE, "진행 기록", "문제 생기면 캡처", false);
         logView = text("", 12, SUB, false);
         logView.setTextIsSelectable(true);
@@ -1760,7 +1793,44 @@ public class AiCamActivity extends Activity {
 
     private void saveKey() {
         if (keyEdit == null) return;
-        prefs.edit().putString("key", keyEdit.getText().toString().replaceAll("\\s", "")).putString("model", modelEdit.getText().toString().trim()).apply();
+        SharedPreferences.Editor e = prefs.edit().putString("key", keyEdit.getText().toString().replaceAll("\\s", "")).putString("model", modelEdit.getText().toString().trim());
+        if (claudeKeyEdit != null) e.putString("claudeKey", Claude.cleanKey(claudeKeyEdit.getText().toString()))
+                .putString("claudeModel", claudeModelEdit.getText().toString().trim());
+        e.apply();
+    }
+
+    private void updateClaude() {
+        if (claudeStatus == null) return;
+        String k = Claude.key();
+        if (k.isEmpty()) { claudeStatus.setText("Claude 키가 없어요 (Gemini만 사용)"); claudeStatus.setTextColor(SUB); return; }
+        claudeStatus.setText("🔑 Claude 키: " + (k.length() > 14 ? k.substring(0, 10) + "…" + k.substring(k.length() - 4) : k)
+                + (Claude.on() ? " · 켜짐 (" + Claude.model() + ")" : " · 꺼짐"));
+        claudeStatus.setTextColor(TXT);
+    }
+
+    private void pasteClaudeKey() {
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            CharSequence c = cm.hasPrimaryClip() ? cm.getPrimaryClip().getItemAt(0).coerceToText(this) : null;
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("sk-ant-[0-9A-Za-z_\\-]{20,}").matcher(c == null ? "" : c);
+            if (!m.find()) { toast("복사한 글에서 Claude 키를 못 찾았어요"); return; }
+            claudeKeyEdit.setText(m.group()); saveKey(); updateClaude(); toast("Claude 키를 넣었어요");
+        } catch (Exception e) { toast("붙여넣기 실패"); }
+    }
+
+    private void testClaudeKey() {
+        saveKey(); updateClaude();
+        String k = Claude.key();
+        if (k.isEmpty()) { toast("Claude 키를 먼저 넣어 주세요"); return; }
+        claudeStatus.setText("⏳ Claude 키 확인 중…");
+        String model = Claude.model();
+        new Thread(() -> {
+            String msg; int c;
+            try { String a = Claude.ask(k, model, "'연결 성공'이라고만 답해.", null); msg = "✅ Claude 키가 잘 돼요! (" + model + ") " + a.trim(); c = GREEN; }
+            catch (Exception e) { msg = "❌ " + Claude.why(e.getMessage()) + "\n(" + e.getMessage() + ")"; c = RED; }
+            String fm = msg; int fc = c;
+            runOnUiThread(() -> { claudeStatus.setText(fm); claudeStatus.setTextColor(fc); });
+        }).start();
     }
 
     private void updateKey() {
@@ -1781,7 +1851,12 @@ public class AiCamActivity extends Activity {
                 if (c.getColumnCount() >= 5 && c.getString(3) != null && !c.getString(3).isEmpty())
                     e.putString("uploadUrl", c.getString(3)).putString("uploadKey", c.getString(4));
                 if (m != null && m.contains("gemini")) e.putString("model", m.trim());
+                if (c.getColumnCount() >= 8 && c.getString(5) != null && !c.getString(5).trim().isEmpty()) {
+                    e.putString("claudeKey", c.getString(5).trim()).putString("claudeModel", c.getString(6) == null ? "" : c.getString(6).trim());
+                    if (!prefs.contains("claudeOn")) e.putBoolean("claudeOn", c.getInt(7) == 1);
+                }
                 e.apply();
+                if (claudeKeyEdit != null) { claudeKeyEdit.setText(Claude.key()); claudeModelEdit.setText(prefs.getString("claudeModel", "")); updateClaude(); }
                 if (keyEdit != null) { keyEdit.setText(k); if (m != null && m.contains("gemini")) modelEdit.setText(m.trim()); }
                 updateKey();
                 log("🔑 안경 앱에서 키를 가져왔어요");

@@ -23,6 +23,23 @@ public class Gemini {
     }
 
     public static String askWithRetry(String apiKey, String models, String prompt, byte[] jpeg, byte[] wav, LogSink log) throws Exception {
+        // 'Claude로 대답하기'가 켜져 있으면 Claude 먼저. 소리(wav)는 Claude가 못 들으니 Gemini가 맡음.
+        if (Claude.on()) {
+            if (wav == null) {
+                String cm = Claude.model();
+                long t0 = System.currentTimeMillis();
+                try {
+                    String a = Claude.ask(Claude.key(), cm, prompt, jpeg);
+                    log.log(cm + " 응답 " + String.format("%.1f", (System.currentTimeMillis() - t0) / 1000.0) + "초");
+                    return a;
+                } catch (Exception e) {
+                    if (apiKey == null || apiKey.trim().isEmpty()) throw e;
+                    log.log(cm + " 실패 (" + Claude.why(e.getMessage()) + ") → Gemini로");
+                }
+            } else {
+                log.log("음성은 Claude가 못 들어서 Gemini가 들어요");
+            }
+        }
         Exception last = null;
         for (String model : models.split(",")) {
             model = model.trim();

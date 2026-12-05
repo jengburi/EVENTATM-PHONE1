@@ -54,10 +54,32 @@ public class LiveSession {
 
     String key() { return prefs.getString("key", "").trim(); }
 
-    /** Live 를 지원하는 모델 (목소리로 대답하는 native-audio 우선) */
+    static int appVer(Context c) {
+        try { return (int) c.getPackageManager().getPackageInfo(c.getPackageName(), 0).getLongVersionCode(); } catch (Exception e) { return 0; }
+    }
+
+    /** 설정 화면용: 지금 쓰는 라이브 모델 (아직 안 골랐으면 "자동") */
+    public static String currentModel(Context c, SharedPreferences p) {
+        String m = p.getString("liveModel", "");
+        return m.isEmpty() || p.getInt("liveModelVer", -1) != appVer(c) ? "자동 (다음 라이브 때 골라요)" : m;
+    }
+    /** 설정 화면용: 다음 라이브 때 모델을 새로 고르기 */
+    public static void resetModel(SharedPreferences p) { p.edit().remove("liveModel").remove("liveModelVer").apply(); }
+
+    /** 모델 점수: 목소리 대답(native-audio) > 정식(GA) > 최신. preview/exp 는 뒤로. */
+    static int score(String name) {
+        int s = 0;
+        if (name.contains("audio")) s += 100;
+        if (!name.contains("preview") && !name.contains("exp")) s += 50;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("gemini-(\\d+)\\.(\\d+)").matcher(name);
+        if (m.find()) s += Integer.parseInt(m.group(1)) * 10 + Integer.parseInt(m.group(2)); // 2.5 → 25
+        return s;
+    }
+
+    /** Live 를 지원하는 모델 (목소리로 대답하는 정식 모델 우선). 앱 버전이 바뀌면 다시 고름. */
     String findModel() {
         String saved = prefs.getString("liveModel", "");
-        if (!saved.isEmpty()) return saved;
+        if (!saved.isEmpty() && prefs.getInt("liveModelVer", -1) == appVer(ctx)) return saved;
         try {
             java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
                     "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200").openConnection();
@@ -67,16 +89,15 @@ public class LiveSession {
             byte[] b = new byte[8192]; int n;
             while ((n = in.read(b)) > 0) bo.write(b, 0, n);
             JSONArray arr = new JSONObject(bo.toString("UTF-8")).getJSONArray("models");
-            String audio = null, text = null;
+            String pick = null; int best = -1;
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject m = arr.getJSONObject(i);
                 String name = m.optString("name").replace("models/", "");
                 if (!String.valueOf(m.optJSONArray("supportedGenerationMethods")).contains("bidiGenerateContent")) continue;
                 if (!name.contains("gemini")) continue;
-                if (name.contains("audio")) { if (audio == null || name.compareTo(audio) > 0) audio = name; }
-                else if (text == null || name.compareTo(text) > 0) text = name;
+                int sc = score(name);
+                if (sc > best || (sc == best && name.compareTo(pick) > 0)) { best = sc; pick = name; }
             }
-            String pick = audio != null ? audio : text;
             log.log("라이브 모델: " + pick);
             return pick;
         } catch (Exception e) {
@@ -110,35 +131,37 @@ public class LiveSession {
             int rate = 16000, frame = rate / 10;
             int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
             btOn = MicPick.startBt(ctx);
-            rec = new AudioRecord(btOn ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
+            // VOICE_COMMUNICATION: 휴대폰의 에코 제거가 켜져서 AI 목소리를 덜 듣고, 말을 끊고 끼어들 수 있어요
+            rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2));
             log.log("🎤 라이브 마이크: " + (btOn ? "블루투스" : MicPick.apply(ctx, rec)));
+            try {
+                if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                    aec = android.media.audiofx.AcousticEchoCanceler.create(rec.getAudioSessionId());
+                    if (aec != null) aec.setEnabled(true);
+                }
+            } catch (Exception ignored) { }
             rec.startRecording();
+            startFrames();
             short[] buf = new short[frame];
             while (running) {
                 if (!connect(model, sys)) {
-                    if (reconnects == 0) { prefs.edit().remove("liveModel").apply(); ui.onState("라이브 연결 실패 — 잠시 뒤 다시 눌러 주세요"); break; }
+                    if (reconnects == 0) { resetModel(prefs); ui.onState("라이브 연결 실패 — 잠시 뒤 다시 눌러 주세요"); break; }
                     if (++reconnects > 5) { ui.onState("라이브 연결이 계속 끊겨요. 잠시 뒤 다시 시작해 주세요"); break; }
                     Thread.sleep(1500);
                     continue;
                 }
-                prefs.edit().putString("liveModel", model).apply();
+                prefs.edit().putString("liveModel", model).putInt("liveModelVer", appVer(ctx)).apply();
                 ui.onState(reconnects == 0 ? "🔴 라이브 중 — 편하게 말 걸어 보세요" : "🔴 다시 연결됐어요");
-                long lastFrame = 0;
+                // 오디오 루프는 읽고 보내기만 (사진은 따로 도는 스레드가 보냄)
                 while (running && !closed) {
                     int n = rec.read(buf, 0, frame);
                     if (n <= 0) continue;
                     byte[] pcm = Mic.bytes(buf, n);
-                    if (aiSpeaking()) java.util.Arrays.fill(pcm, (byte) 0); // 자기 목소리를 다시 듣지 않게
-                    ws.send(new JSONObject().put("realtimeInput", new JSONObject().put("audio", new JSONObject()
+                    // AI 가 말하는 중엔 작은 소리(스피커 울림)만 막고, 사람이 크게 말하면 그대로 보내 끼어들 수 있게
+                    if (aiSpeaking() && rms(buf, n) < BARGE_RMS) java.util.Arrays.fill(pcm, (byte) 0);
+                    sendJson(new JSONObject().put("realtimeInput", new JSONObject().put("audio", new JSONObject()
                             .put("data", Base64.encodeToString(pcm, Base64.NO_WRAP)).put("mimeType", "audio/pcm;rate=16000"))).toString());
-                    long now = System.currentTimeMillis();
-                    if (now - lastFrame >= 1000) { // 1초에 한 장
-                        lastFrame = now;
-                        byte[] jpg = cam.snapshotForAi(60);
-                        if (jpg != null) ws.send(new JSONObject().put("realtimeInput", new JSONObject().put("video", new JSONObject()
-                                .put("data", Base64.encodeToString(jpg, Base64.NO_WRAP)).put("mimeType", "image/jpeg"))).toString());
-                    }
                 }
                 try { ws.close(1000, "bye"); } catch (Exception ignored) { }
                 if (!running) break;
@@ -151,6 +174,8 @@ public class LiveSession {
             ui.onState("라이브 오류: " + e.getMessage());
         } finally {
             running = false;
+            if (frames != null) frames.interrupt();
+            if (aec != null) { try { aec.release(); } catch (Exception ignored) { } aec = null; }
             if (rec != null) { try { rec.stop(); } catch (Exception ignored) { } rec.release(); }
             if (btOn) MicPick.stopBt(ctx);
             try { if (ws != null) ws.close(1000, "bye"); } catch (Exception ignored) { }
@@ -170,7 +195,12 @@ public class LiveSession {
                 try {
                     JSONObject s = new JSONObject()
                             .put("model", "models/" + model)
-                            .put("generationConfig", new JSONObject().put("responseModalities", new JSONArray().put(audioOut ? "AUDIO" : "TEXT")))
+                            .put("generationConfig", gen())
+                            .put("realtimeInputConfig", new JSONObject().put("automaticActivityDetection", new JSONObject()
+                                    .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                                    .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
+                                    .put("prefixPaddingMs", 200)
+                                    .put("silenceDurationMs", 800)))
                             .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sys))))
                             .put("inputAudioTranscription", new JSONObject())
                             .put("contextWindowCompression", new JSONObject().put("slidingWindow", new JSONObject()));
@@ -242,6 +272,84 @@ public class LiveSession {
     }
 
     private long written = 0, quietUntil = 0;
+    static final int TAIL_MS = 200;
+    /** 이 크기 이상이면 AI 가 말하는 중에도 사람 목소리로 보고 그대로 보냄 */
+    static final double BARGE_RMS = 2500;
+    private android.media.audiofx.AcousticEchoCanceler aec;
+    private Thread frames;
+    private final Object sendLock = new Object();
+
+    private void sendJson(String j) {
+        WebSocket w = ws;
+        if (w == null) return;
+        synchronized (sendLock) { w.send(j); }
+    }
+
+    static double rms(short[] b, int n) {
+        double s = 0;
+        for (int i = 0; i < n; i++) s += (double) b[i] * b[i];
+        return n == 0 ? 0 : Math.sqrt(s / n);
+    }
+
+    private JSONObject gen() throws org.json.JSONException {
+        JSONObject g = new JSONObject().put("responseModalities", new JSONArray().put(audioOut ? "AUDIO" : "TEXT"));
+        if (audioOut) g.put("speechConfig", new JSONObject().put("languageCode", "ko-KR"));
+        return g;
+    }
+
+    /** 사진 보내기 스레드: 작게(긴 변 704px, 품질 50) 만들어 1초마다, 화면 변화가 적으면 2초마다 */
+    private void startFrames() {
+        frames = new Thread(() -> {
+            long last = 0; int lastSig = 0;
+            while (running) {
+                try {
+                    if (ready && !closed) {
+                        byte[] jpg = small(cam.snapshot(70));
+                        if (jpg != null) {
+                            int sig = jpg.length / 512; // 대충 화면 변화 (크기가 비슷하면 그대로라고 봄)
+                            long now = System.currentTimeMillis();
+                            if (sig != lastSig || now - last >= 2000) {
+                                lastSig = sig; last = now;
+                                sendJson(new JSONObject().put("realtimeInput", new JSONObject().put("video", new JSONObject()
+                                        .put("data", Base64.encodeToString(jpg, Base64.NO_WRAP)).put("mimeType", "image/jpeg"))).toString());
+                            }
+                        }
+                    }
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) { return; }
+                catch (Throwable ignored) { }
+            }
+        }, "live-frames");
+        frames.setPriority(Thread.MIN_PRIORITY);
+        frames.start();
+    }
+
+    /** 긴 변 704px 이하·품질 50 으로 한 번만 다시 압축 */
+    static byte[] small(byte[] full) {
+        if (full == null) return null;
+        try {
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeByteArray(full, 0, full.length, o);
+            int big = Math.max(o.outWidth, o.outHeight);
+            int ss = 1;
+            while (big / (ss * 2) >= 704) ss *= 2; // 디코딩부터 작게 (빠름)
+            o = new android.graphics.BitmapFactory.Options();
+            o.inSampleSize = ss;
+            android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeByteArray(full, 0, full.length, o);
+            if (b == null) return full;
+            int lb = Math.max(b.getWidth(), b.getHeight());
+            if (lb > 768) {
+                float k = 704f / lb;
+                android.graphics.Bitmap c = android.graphics.Bitmap.createScaledBitmap(b, Math.round(b.getWidth() * k), Math.round(b.getHeight() * k), true);
+                b.recycle(); b = c;
+            }
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 50, bo);
+            b.recycle();
+            return bo.toByteArray();
+        } catch (Throwable t) { return full; }
+    }
 
     /** AI 목소리가 아직 재생 중이면 true (끝난 뒤 0.6초까지) */
     /** 앱의 다른 목소리(TTS)가 말하는 중인지 (화면 쪽에서 알려 줌) */
@@ -249,12 +357,12 @@ public class LiveSession {
 
     public boolean aiSpeaking() {
         java.util.function.BooleanSupplier o = otherSpeaking;
-        if (o != null && o.getAsBoolean()) { quietUntil = System.currentTimeMillis() + 600; return true; }
+        if (o != null && o.getAsBoolean()) { quietUntil = System.currentTimeMillis() + TAIL_MS; return true; }
         if (player == null) return System.currentTimeMillis() < quietUntil;
         long now = System.currentTimeMillis();
         try {
             long played = player.getPlaybackHeadPosition() & 0xFFFFFFFFL;
-            if (written / 2 > played + 480) { quietUntil = now + 600; return true; }
+            if (written / 2 > played + 480) { quietUntil = now + TAIL_MS; return true; }
         } catch (Exception ignored) { }
         return now < quietUntil;
     }
