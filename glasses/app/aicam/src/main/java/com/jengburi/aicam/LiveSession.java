@@ -132,11 +132,12 @@ public class LiveSession {
             int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
             btOn = MicPick.startBt(ctx);
             // VOICE_COMMUNICATION: 휴대폰의 에코 제거가 켜져서 AI 목소리를 덜 듣고, 말을 끊고 끼어들 수 있어요
-            rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, AudioFormat.CHANNEL_IN_MONO,
+            // USB 웹캠 마이크는 VOICE_RECOGNITION 에서 제일 잘 들림 (3.1.0 과 같게). 블루투스만 통화용 경로
+            rec = new AudioRecord(btOn ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2));
             log.log("🎤 라이브 마이크: " + (btOn ? "블루투스" : MicPick.apply(ctx, rec)));
             try {
-                if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                if (btOn && android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
                     aec = android.media.audiofx.AcousticEchoCanceler.create(rec.getAudioSessionId());
                     if (aec != null) aec.setEnabled(true);
                 }
@@ -144,6 +145,7 @@ public class LiveSession {
             rec.startRecording();
             startFrames();
             short[] buf = new short[frame];
+            gain = btOn ? 1f : AudioQ.gain(ctx);
             while (running) {
                 if (!connect(model, sys)) {
                     if (reconnects == 0) { resetModel(prefs); ui.onState("라이브 연결 실패 — 잠시 뒤 다시 눌러 주세요"); break; }
@@ -157,9 +159,15 @@ public class LiveSession {
                 while (running && !closed) {
                     int n = rec.read(buf, 0, frame);
                     if (n <= 0) continue;
+                    double level = rms(buf, n);
+                    // 웹캠 마이크는 멀어서 소리가 작음 → 통역과 같은 배율(설정 micGain, 기본 3배)로 키워서 보냄
+                    for (int i = 0; i < n; i++) { int v = Math.round(buf[i] * gain); buf[i] = (short) Math.max(-32768, Math.min(32767, v)); }
                     byte[] pcm = Mic.bytes(buf, n);
                     // AI 가 말하는 중엔 작은 소리(스피커 울림)만 막고, 사람이 크게 말하면 그대로 보내 끼어들 수 있게
-                    if (aiSpeaking() && rms(buf, n) < BARGE_RMS) java.util.Arrays.fill(pcm, (byte) 0);
+                    if (aiSpeaking()) {
+                        loud = level * gain >= BARGE_RMS ? loud + 1 : 0;
+                        if (loud < 3) java.util.Arrays.fill(pcm, (byte) 0); // 0.3초 넘게 크게 말할 때만 끼어들기
+                    } else loud = 0;
                     sendJson(new JSONObject().put("realtimeInput", new JSONObject().put("audio", new JSONObject()
                             .put("data", Base64.encodeToString(pcm, Base64.NO_WRAP)).put("mimeType", "audio/pcm;rate=16000"))).toString());
                 }
@@ -198,10 +206,9 @@ public class LiveSession {
                             .put("generationConfig", gen())
                             .put("realtimeInputConfig", new JSONObject().put("automaticActivityDetection", new JSONObject()
                                     .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
-                                    .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
                                     .put("prefixPaddingMs", 200)
                                     .put("silenceDurationMs", 800)))
-                            .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sys))))
+                            .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sys + "\n항상 한국어로, 짧게 소리 내어 대답해."))))
                             .put("inputAudioTranscription", new JSONObject())
                             .put("contextWindowCompression", new JSONObject().put("slidingWindow", new JSONObject()));
                     if (audioOut) s.put("outputAudioTranscription", new JSONObject());
@@ -229,10 +236,11 @@ public class LiveSession {
         try {
             JSONObject j = new JSONObject(text);
             if (j.has("setupComplete")) { ready = true; setup.countDown(); return; }
-            if (j.has("error")) { log.log("라이브 오류: " + j.optJSONObject("error")); return; }
+            if (j.has("error")) { log.log("라이브 오류: " + j.optJSONObject("error")); ui.onState("라이브 오류: " + j.optJSONObject("error").optString("message")); return; }
             if (j.has("goAway")) { log.log("라이브 서버가 곧 연결을 끊는대요 → 자동으로 다시 연결해요"); return; }
             JSONObject sc = j.optJSONObject("serverContent");
             if (sc == null) return;
+            if (sc.optBoolean("interrupted")) log.log("라이브: AI 말이 끊김 (끼어들기 감지)");
             if (sc.optBoolean("interrupted") && player != null) { // 학생이 말을 끊으면 선생님 목소리 멈춤
                 try { player.pause(); player.flush(); player.play(); written = (player.getPlaybackHeadPosition() & 0xFFFFFFFFL) * 2; } catch (Exception ignored) { }
             }
@@ -274,7 +282,9 @@ public class LiveSession {
     private long written = 0, quietUntil = 0;
     static final int TAIL_MS = 200;
     /** 이 크기 이상이면 AI 가 말하는 중에도 사람 목소리로 보고 그대로 보냄 */
-    static final double BARGE_RMS = 2500;
+    static final double BARGE_RMS = 6000;
+    private int loud;
+    private float gain = 1f;
     private android.media.audiofx.AcousticEchoCanceler aec;
     private Thread frames;
     private final Object sendLock = new Object();
@@ -293,7 +303,6 @@ public class LiveSession {
 
     private JSONObject gen() throws org.json.JSONException {
         JSONObject g = new JSONObject().put("responseModalities", new JSONArray().put(audioOut ? "AUDIO" : "TEXT"));
-        if (audioOut) g.put("speechConfig", new JSONObject().put("languageCode", "ko-KR"));
         return g;
     }
 
