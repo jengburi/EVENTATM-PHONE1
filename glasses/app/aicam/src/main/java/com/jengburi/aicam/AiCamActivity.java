@@ -1438,7 +1438,9 @@ public class AiCamActivity extends Activity {
     private String askVoice() throws Exception {
         say("네, 말씀하세요");
         waitSpeech(4);
+        if (liveOn()) return "라이브 중이에요. 그냥 말로 물어보세요";
         byte[] wav = Mic.record(8, 20, this::log);
+        if (liveOn()) return "라이브 중이라 물어보기는 취소했어요";
         if (wav == null) return "못 들었어요. 다시 눌러서 말씀해 주세요.";
         byte[] j = photo();
         String extra = mode.name.equals("AI 과외") && !prefs.getBoolean("giveAnswer", false)
@@ -1506,14 +1508,21 @@ public class AiCamActivity extends Activity {
             @Override public void onText(String who, String t) {
                 boolean ai = who.equals("teacher");
                 session.add(mode.name + " 라이브 " + (ai ? "AI: " : "나: ") + t);
-                synchronized (lines) { lines.add((ai ? "🤖 " : "🧑 ") + t); while (lines.size() > 8) lines.removeFirst(); }
-                String all = String.join("\n\n", lines);
+                String all;
+                synchronized (lines) { lines.add((ai ? "🤖 " : "🧑 ") + t); while (lines.size() > 8) lines.removeFirst(); all = String.join("\n\n", lines); }
                 runOnUiThread(() -> answer.setText(all));
                 if (ai && !live.isAudio() && prefs.getBoolean("speak", true)) say(t);
             }
             @Override public void onState(String s) { runOnUiThread(() -> { status.setText(s); log(s); }); }
+            @Override public void onPartial(String who, String soFar) {
+                // 말이 끝나기 전에도 지금까지 알아들은 글을 바로 보여 줌
+                String all;
+                synchronized (lines) { all = (lines.isEmpty() ? "" : String.join("\n\n", lines) + "\n\n") + (who.equals("teacher") ? "🤖 " : "🧑 ") + soFar + " …"; }
+                runOnUiThread(() -> answer.setText(all));
+            }
         });
         live.otherSpeaking = () -> ttsReady && tts.isSpeaking();
+        live.running = true; // 바로 '라이브 중'으로 표시 → 물어보기 녹음이 같이 마이크를 잡지 않게
         String sys = mode.liveSys + " 한국어로, 짧게 말하듯이.";
         new Thread(() -> {
             live.run(sys);

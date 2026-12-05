@@ -31,7 +31,12 @@ import okio.ByteString;
 public class LiveSession {
     static final String WS = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 
-    public interface Ui { void onText(String who, String text); void onState(String s); }
+    public interface Ui {
+        void onText(String who, String text);
+        void onState(String s);
+        /** 말하는 중간중간 지금까지의 글 (화면에 바로 보여 주기용) */
+        default void onPartial(String who, String soFar) { }
+    }
 
     private final Context ctx;
     private boolean btOn;
@@ -266,7 +271,7 @@ public class LiveSession {
                 try { player.pause(); player.flush(); player.play(); written = (player.getPlaybackHeadPosition() & 0xFFFFFFFFL) * 2; } catch (Exception ignored) { }
             }
             JSONObject in = sc.optJSONObject("inputTranscription");
-            if (in != null) { student.append(in.optString("text")); }
+            if (in != null) { student.append(in.optString("text")); ui.onPartial("student", student.toString().trim()); }
             JSONObject turn = sc.optJSONObject("modelTurn");
             if (turn != null) {
                 flushStudent();
@@ -285,6 +290,7 @@ public class LiveSession {
             }
             JSONObject out = sc.optJSONObject("outputTranscription");
             if (out != null) teacher.append(out.optString("text"));
+            if ((out != null || turn != null) && teacher.length() > 0) ui.onPartial("teacher", teacher.toString().trim());
             if (sc.optBoolean("turnComplete") || sc.optBoolean("generationComplete")) {
                 flushStudent();
                 String t = teacher.toString().trim();
