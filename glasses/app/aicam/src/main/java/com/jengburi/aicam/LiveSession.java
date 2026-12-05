@@ -260,14 +260,19 @@ public class LiveSession {
                         diagAt = now; peak = 0;
                     }
                     if (!talking) {
-                        if (voiced && ++voicedRun >= 2) { talking = true; lastVoice = now; log.log("🎤 말 시작 (소리 " + (int) level + " / 기준 " + (int) Math.max(noise * 2.0, VOICE_MIN) + ")"); }
+                        if (voiced && ++voicedRun >= 2) { talking = true; lastVoice = now; voicedTotal = 2; log.log("🎤 말 시작 (소리 " + (int) level + " / 기준 " + (int) Math.max(noise * 2.0, VOICE_MIN) + ")"); }
                         else if (!voiced) voicedRun = 0;
                     } else {
                         if (voiced) lastVoice = now;
+                        if (voiced) voicedTotal++;
                         if (now - lastVoice >= END_SILENCE_MS) {
                             talking = false; voicedRun = 0;
-                            sendJson("{\"realtimeInput\":{\"audioStreamEnd\":true}}");
-                            log.log("🎤 말 끝 → 바로 대답 요청");
+                            // 0.5초도 안 되는 짧은 소리(기침·물건 소리)는 '말'로 치지 않음 → 대답 요청 안 보냄
+                            if (voicedTotal >= 5) {
+                                sendJson("{\"realtimeInput\":{\"audioStreamEnd\":true}}");
+                                log.log("🎤 말 끝 → 바로 대답 요청");
+                            }
+                            voicedTotal = 0;
                         }
                     }
                 }
@@ -390,7 +395,7 @@ public class LiveSession {
     }
 
     private volatile long written = 0, quietUntil = 0, playEndAt = 0;
-    static final int TAIL_MS = 300;
+    static final int TAIL_MS = 120;
     private boolean phoneOnly;
     boolean barge() { return prefs.getBoolean("liveBarge", false); }
     /** 이 크기 이상이면 AI 가 말하는 중에도 사람 목소리로 보고 그대로 보냄 */
@@ -400,8 +405,8 @@ public class LiveSession {
     private double noise;
     private long lastVoice;
     private final java.util.ArrayDeque<byte[]> pre = new java.util.ArrayDeque<>();
-    private double peak = 0; private long diagAt = 0;
-    static final double VOICE_MIN = 200;
+    private double peak = 0; private long diagAt = 0; private int voicedTotal = 0;
+    static final double VOICE_MIN = 1500; // 화면 막대 3칸 이상 = 사람 말 (1~2칸은 주변 소음)
     static final int END_SILENCE_MS = 700;
 
     private void sendAudio(byte[] pcm) {
@@ -527,7 +532,7 @@ public class LiveSession {
                     if (pcm == null) continue;
                     long ms = pcm.length / 48L; // 24kHz·16bit → 1ms = 48바이트
                     long now = System.currentTimeMillis();
-                    playEndAt = Math.max(now, playEndAt) + ms + 150;
+                    playEndAt = Math.max(now, playEndAt) + ms + 60;
                     p.write(pcm, 0, pcm.length); // 여기서만 기다림 (재생 속도에 맞춰)
                     written += pcm.length;
                     // write 가 오래 막혔다면 그만큼 끝나는 시각도 현실에 맞춤 (너무 길게 막히지 않게 상한)
