@@ -639,6 +639,8 @@ public class AiCamActivity extends Activity {
         TextView lmName = text(LiveSession.currentModel(this, prefs), 13, SUB, false);
         lmName.setPadding(0, dp(4), 0, 0);
         lm.addView(lmName);
+        sw(lm, "라이브는 휴대폰 마이크만 쓰기 (끄면 위 마이크 설정을 따라요)", "livePhoneMic", true);
+        sw(lm, "AI가 말할 때 끊고 말하기 (스피커 소리를 내 말로 착각하면 꺼 두세요)", "liveBarge", false);
         smallBtn(row(lm), "다시 고르기").setOnClickListener(v -> {
             LiveSession.resetModel(prefs);
             lmName.setText(LiveSession.currentModel(this, prefs));

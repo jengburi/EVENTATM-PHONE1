@@ -135,14 +135,24 @@ public class LiveSession {
             if (audioOut) startPlayer();
             int rate = 16000, frame = rate / 10;
             int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            btOn = MicPick.startBt(ctx);
-            // VOICE_COMMUNICATION: 휴대폰의 에코 제거가 켜져서 AI 목소리를 덜 듣고, 말을 끊고 끼어들 수 있어요
-            // USB 웹캠 마이크는 VOICE_RECOGNITION 에서 제일 잘 들림 (3.1.0 과 같게). 블루투스만 통화용 경로
-            rec = new AudioRecord(btOn ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
+            // 기본: 라이브는 휴대폰 마이크 하나만 (설정에서 끄면 마이크 고르기 설정을 따름)
+            phoneOnly = prefs.getBoolean("livePhoneMic", true);
+            btOn = !phoneOnly && MicPick.startBt(ctx);
+            // 휴대폰 마이크·블루투스: 통화용 경로(에코 제거). USB 마이크: VOICE_RECOGNITION
+            boolean voip = phoneOnly || btOn;
+            rec = new AudioRecord(voip ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2));
-            log.log("🎤 라이브 마이크: " + (btOn ? "블루투스" : MicPick.apply(ctx, rec)));
+            String micName;
+            if (phoneOnly) {
+                micName = "휴대폰 마이크";
+                try {
+                    for (android.media.AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_INPUTS))
+                        if (d.getType() == android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC) { rec.setPreferredDevice(d); break; }
+                } catch (Exception ignored) { }
+            } else micName = btOn ? "블루투스" : MicPick.apply(ctx, rec);
+            log.log("🎤 라이브 마이크: " + micName + (barge() ? " · 말 끊기 허용" : " · AI가 말할 땐 마이크 잠시 멈춤"));
             try {
-                if (btOn && android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                if (voip && android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
                     aec = android.media.audiofx.AcousticEchoCanceler.create(rec.getAudioSessionId());
                     if (aec != null) aec.setEnabled(true);
                 }
@@ -153,7 +163,7 @@ public class LiveSession {
             if (!recOk) ui.onState("마이크를 시작하지 못했어요. 다른 앱(녹음·통화)을 끄고 다시 눌러 주세요");
             startFrames();
             short[] buf = new short[frame];
-            gain = btOn ? 1f : AudioQ.gain(ctx);
+            gain = voip ? 1f : AudioQ.gain(ctx); // 휴대폰·블루투스 마이크는 키우지 않음 (키우면 AI 목소리까지 크게 들어감)
             while (running) {
                 if (!connect(model, sys)) {
                     if (reconnects == 0) { resetModel(prefs); ui.onState("라이브 연결 실패 — 잠시 뒤 다시 눌러 주세요"); break; }
@@ -186,8 +196,9 @@ public class LiveSession {
                     byte[] pcm = Mic.bytes(buf, n);
                     // AI 가 말하는 중엔 작은 소리(스피커 울림)만 막고, 사람이 크게 말하면 그대로 보내 끼어들 수 있게
                     if (aiSpeaking()) {
-                        loud = level * gain >= BARGE_RMS ? loud + 1 : 0;
-                        if (loud < 3) java.util.Arrays.fill(pcm, (byte) 0); // 0.3초 넘게 크게 말할 때만 끼어들기
+                        // 기본은 AI가 말하는 동안 마이크를 막아서, AI 목소리를 내 말로 잘못 알아듣지 않게
+                        loud = barge() && level * gain >= BARGE_RMS ? loud + 1 : 0;
+                        if (loud < 4) java.util.Arrays.fill(pcm, (byte) 0);
                     } else loud = 0;
                     sendJson(new JSONObject().put("realtimeInput", new JSONObject().put("audio", new JSONObject()
                             .put("data", Base64.encodeToString(pcm, Base64.NO_WRAP)).put("mimeType", "audio/pcm;rate=16000"))).toString());
@@ -307,7 +318,9 @@ public class LiveSession {
     }
 
     private long written = 0, quietUntil = 0;
-    static final int TAIL_MS = 200;
+    static final int TAIL_MS = 450;
+    private boolean phoneOnly;
+    boolean barge() { return prefs.getBoolean("liveBarge", false); }
     /** 이 크기 이상이면 AI 가 말하는 중에도 사람 목소리로 보고 그대로 보냄 */
     static final double BARGE_RMS = 6000;
     private int loud, readErr;
