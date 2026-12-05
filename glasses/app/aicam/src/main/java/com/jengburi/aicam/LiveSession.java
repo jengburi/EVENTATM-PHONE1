@@ -49,6 +49,7 @@ public class LiveSession {
     public volatile boolean running;
     private volatile WebSocket ws;
     private volatile boolean ready, closed;
+    private volatile int connGen = 0;
     private AudioTrack player;
     private boolean audioOut;
     private final StringBuilder teacher = new StringBuilder(), student = new StringBuilder();
@@ -170,9 +171,9 @@ public class LiveSession {
             localVad = prefs.getBoolean("liveLocalVad", true);
             int sens = Math.max(0, Math.min(2, prefs.getInt("liveSens", 1)));
             voiceMin = SENS_MIN[sens];
-            manualFailed = false; manual = localVad; pendingEnds = 0;
-            endMs = manual ? 500 : END_SILENCE_MS;
-            log.log(manual ? "🎤 말 끝 판단: 휴대폰 (막대가 1~2칸으로 내려가고 0.5초 지나면 바로 대답)" : "🎤 말 끝 판단: 서버");
+            manualFailed = false; manual = localVad && prefs.getBoolean("liveManual", false); pendingEnds = 0;
+            endMs = 500;
+            log.log(manual ? "🎤 말 끝 판단: 휴대폰이 직접 (실험)" : localVad ? "🎤 말 끝 판단: 서버 + 휴대폰이 '말 끝' 알려 주기 (막대 1~2칸으로 0.5초)" : "🎤 말 끝 판단: 서버");
             log.log("🎤 주변 소음 설정: " + SENS_NAMES[sens] + " (소리 " + (int) voiceMin + " 넘으면 말로 인식)");
             talking = false; noise = 0; voicedRun = 0; pre.clear(); // 휴대폰·블루투스 마이크는 키우지 않음 (키우면 AI 목소리까지 크게 들어감)
             while (running) {
@@ -194,7 +195,7 @@ public class LiveSession {
                 }
                 // 오디오 루프는 읽고 보내기만 (사진은 따로 도는 스레드가 보냄)
                 talking = false; voicedRun = 0; pre.clear(); activity = false; pendingEnds = 0;
-                if (manualFailed) endMs = END_SILENCE_MS;
+                
                 while (running && !closed) {
                     int n = rec.read(buf, 0, frame);
                     if (n <= 0) {
@@ -293,6 +294,7 @@ public class LiveSession {
                                 if (activity) {
                                     sendJson("{\"realtimeInput\":{\"activityEnd\":{}}}");
                                     log.log("🎤 말 끝 → 바로 대답 요청" + (tooLong ? " (너무 길어서)" : ""));
+                                    endAt = now;
                                     if (++pendingEnds >= 3) { // 세 번 말해도 대답이 없으면 서버 판단 방식으로 바꿈
                                         manual = false; manualFailed = true;
                                         log.log("🎤 대답이 안 와서 '서버가 판단' 방식으로 바꿔서 다시 연결해요");
@@ -303,6 +305,7 @@ public class LiveSession {
                             } else if (voicedTotal >= 5) {
                                 sendJson("{\"realtimeInput\":{\"audioStreamEnd\":true}}");
                                 log.log("🎤 말 끝 → 바로 대답 요청");
+                                endAt = now;
                             }
                             voicedTotal = 0;
                         }
@@ -332,6 +335,7 @@ public class LiveSession {
 
     private boolean connect(String model, String sys) throws InterruptedException {
         ready = false; closed = false;
+        final int myGen = ++connGen; // 예전 연결이 늦게 닫히면서 새 연결까지 끊는 문제 방지
         CountDownLatch setup = new CountDownLatch(1);
         final String[] err = {null};
         OkHttpClient client = new OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build();
@@ -347,7 +351,7 @@ public class LiveSession {
                                     : new JSONObject().put("automaticActivityDetection", new JSONObject()
                                             .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                                             .put("prefixPaddingMs", 200)
-                                            .put("silenceDurationMs", 500)))
+                                            .put("silenceDurationMs", 400)))
                             .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sys + "\n항상 한국어로, 짧게 소리 내어 대답해."))))
                             .put("inputAudioTranscription", new JSONObject())
                             .put("contextWindowCompression", new JSONObject().put("slidingWindow", new JSONObject()));
@@ -355,14 +359,16 @@ public class LiveSession {
                     w.send(new JSONObject().put("setup", s).toString());
                 } catch (Exception e) { err[0] = e.getMessage(); setup.countDown(); }
             }
-            @Override public void onMessage(WebSocket w, String text) { handle(text, setup); }
-            @Override public void onMessage(WebSocket w, ByteString bytes) { handle(bytes.utf8(), setup); }
+            @Override public void onMessage(WebSocket w, String text) { if (myGen == connGen) handle(text, setup); }
+            @Override public void onMessage(WebSocket w, ByteString bytes) { if (myGen == connGen) handle(bytes.utf8(), setup); }
             @Override public void onFailure(WebSocket w, Throwable t, Response r) {
+                if (myGen != connGen) return;
                 err[0] = t.getMessage() + (r != null ? " (" + r.code() + ")" : "");
                 if (ready && running) log.log("라이브 연결 끊김: " + err[0]);
                 closed = true; setup.countDown();
             }
             @Override public void onClosed(WebSocket w, int code, String reason) {
+                if (myGen != connGen) return;
                 if (!ready) err[0] = "연결 닫힘 " + code + " " + reason;
                 else if (running) log.log("라이브 연결 닫힘: " + code + " " + reason);
                 closed = true; setup.countDown();
@@ -400,6 +406,7 @@ public class LiveSession {
             if (in != null) student.append(in.optString("text"));
             JSONObject turn = sc.optJSONObject("modelTurn");
             if (turn != null) pendingEnds = 0;
+            if (turn != null && endAt > 0) { log.log("🤖 대답 시작 (말 끝나고 " + String.format(java.util.Locale.US, "%.1f", (System.currentTimeMillis() - endAt) / 1000.0) + "초)"); endAt = 0; }
             if (turn != null) {
                 flushStudent();
                 JSONArray parts = turn.optJSONArray("parts");
@@ -441,6 +448,7 @@ public class LiveSession {
     static final double BARGE_RMS = 6000;
     private int loud, readErr, micTick, voicedRun;
     private boolean localVad, talking, manual, manualFailed, activity;
+    private volatile long endAt = 0;
     private long talkStart = 0; private volatile int pendingEnds = 0; private int endMs = 700;
     private double noise;
     private long lastVoice;

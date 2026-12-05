@@ -641,6 +641,7 @@ public class AiCamActivity extends Activity {
         lm.addView(lmName);
         sw(lm, "라이브는 휴대폰 마이크만 쓰기 (끄면 위 마이크 설정을 따라요)", "livePhoneMic", true);
         sw(lm, "말 끝나면 바로 대답 (막대가 1~2칸으로 내려가면 휴대폰이 바로 대답 요청, 끄면 구글 서버가 판단)", "liveLocalVad", true);
+        sw(lm, "휴대폰이 직접 말 끝 판단 (실험 · 대답이 안 오면 끄세요)", "liveManual", false);
         sw(lm, "AI가 말할 때 끊고 말하기 (스피커 소리를 내 말로 착각하면 꺼 두세요)", "liveBarge", false);
         lm.addView(label("주변 소음 (내 말을 알아듣는 기준)"));
         chips(lm, LiveSession.SENS_NAMES, 3, prefs.getInt("liveSens", 1), i -> { prefs.edit().putInt("liveSens", i).apply(); toast("주변 소음: " + LiveSession.SENS_NAMES[i] + " (다음 라이브부터)"); });
