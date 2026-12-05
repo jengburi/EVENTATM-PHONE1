@@ -166,7 +166,7 @@ public class LiveSession {
             startFrames();
             short[] buf = new short[frame];
             gain = voip ? 1f : AudioQ.gain(ctx);
-            autoGain = voip; env = 300;
+            autoGain = voip; env = 300; zeroSince = 0; zeroWarned = false; srcTry = voip ? 0 : SRC_ORDER.length - 1;
             localVad = prefs.getBoolean("liveLocalVad", true);
             talking = false; noise = 0; voicedRun = 0; pre.clear(); // 휴대폰·블루투스 마이크는 키우지 않음 (키우면 AI 목소리까지 크게 들어감)
             while (running) {
@@ -197,6 +197,32 @@ public class LiveSession {
                     }
                     readErr = 0;
                     double level = rms(buf, n);
+                    // 소리가 완전히 0 이면 휴대폰이 이 녹음 방식을 막고 있는 것 (다른 앱이 마이크를 잡았거나 통화 모드 차단)
+                    // → 3초 동안 계속 0 이면 다른 녹음 방식으로 자동으로 바꿈
+                    if (!aiSpeaking()) {
+                        if (level < 2) { if (zeroSince == 0) zeroSince = System.currentTimeMillis(); }
+                        else zeroSince = 0;
+                    }
+                    if (zeroSince > 0 && System.currentTimeMillis() - zeroSince > 3000 && srcTry < SRC_ORDER.length - 1) {
+                        zeroSince = 0;
+                        srcTry++;
+                        int src = SRC_ORDER[srcTry];
+                        log.log("🎤 마이크 소리가 0이에요 → 다른 녹음 방식으로 바꿔요 (" + SRC_NAME[srcTry] + ")");
+                        try {
+                            if (aec != null) { try { aec.release(); } catch (Exception ignored) { } aec = null; }
+                            try { rec.stop(); } catch (Exception ignored) { }
+                            rec.release();
+                            rec = new AudioRecord(src, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2));
+                            rec.startRecording();
+                            log.log(rec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING ? "🎤 새 방식으로 녹음 시작됨" : "🎤 새 방식도 시작 안 됨");
+                        } catch (Exception e) { log.log("🎤 녹음 방식 바꾸기 실패: " + e.getMessage()); }
+                        continue;
+                    }
+                    if (zeroSince > 0 && System.currentTimeMillis() - zeroSince > 3000 && !zeroWarned) {
+                        zeroWarned = true;
+                        log.log("🎤 어떤 방식으로도 마이크 소리가 0이에요 — 다른 앱(Claude 음성·녹음·통화·빅스비 등)이 마이크를 쓰고 있는지 확인해 주세요");
+                        ui.onState("마이크 소리가 안 들어와요. 마이크를 쓰는 다른 앱을 끄고 라이브를 다시 켜 주세요");
+                    }
                     if (++micTick % 3 == 0) { // 0.3초마다 마이크 표시
                         boolean listen = !aiSpeaking() || barge();
                         ui.onMic(listen, (float) Math.min(1.0, level * curGain / 4000.0));
@@ -387,6 +413,9 @@ public class LiveSession {
     private static volatile boolean noThinkCfg;
     private float gain = 1f, curGain = 1f; private boolean autoGain; private double env = 300;
     private android.media.audiofx.AcousticEchoCanceler aec;
+    private long zeroSince = 0; private int srcTry = 0; private boolean zeroWarned = false;
+    static final int[] SRC_ORDER = {MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC};
+    static final String[] SRC_NAME = {"통화용", "음성 인식용", "일반 마이크"};
     private Thread frames;
     private final Object sendLock = new Object();
 
