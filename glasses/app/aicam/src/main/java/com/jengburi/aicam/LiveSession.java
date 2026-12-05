@@ -263,6 +263,12 @@ public class LiveSession {
                         if (diagAt > 0) log.log("🎤 10초 소리: 최대 " + (int) peak + " · 바닥 " + (int) noise + (autoGain ? " · 자동 " + Math.round(curGain) + "배" : "") + (aiSpeaking() ? " · AI 말하는 중" : ""));
                         diagAt = now; peak = 0;
                     }
+                    // 말이 끝났는데 1.5초 안에 대답이 안 오면 "이제 대답해" 하고 재촉 (서버가 말 끝을 놓친 경우)
+                    if (!manual && localVad && endAt > 0 && !nudged && !talking && now - endAt > 1500 && !aiSpeaking()) {
+                        nudged = true;
+                        sendJson("{\"clientContent\":{\"turns\":[],\"turnComplete\":true}}");
+                        log.log("🎤 대답이 없어서 재촉했어요");
+                    }
                     if (!manual && !localVad) { sendAudio(pcm); continue; } // 서버가 다 판단: 소리 그대로
                     // 기본(gate): 내 말일 때만 진짜 소리, 아닐 땐 '조용함'을 보냄
                     // → 바깥 소음·바람을 서버가 말로 착각해서 대답을 끊거나(끼어들기) 늦게 하는 일이 없음
@@ -309,7 +315,7 @@ public class LiveSession {
                                 activity = false; pre.clear();
                             } else {
                                 pre.clear();
-                                if (voicedTotal >= 5) { log.log("🎤 말 끝 → 조용함 보냄 (서버가 바로 대답)"); endAt = now; }
+                                if (voicedTotal >= 5) { log.log("🎤 말 끝 → 조용함 보냄 (서버가 바로 대답)"); endAt = now; nudged = false; }
                             }
                             voicedTotal = 0;
                         }
@@ -441,7 +447,7 @@ public class LiveSession {
     private void flushStudent() {
         String s = student.toString().trim();
         student.setLength(0);
-        if (!s.isEmpty()) ui.onText("student", s);
+        if (!s.isEmpty()) { ui.onText("student", s); log.log("🧑 서버가 알아들은 말: " + (s.length() > 30 ? s.substring(0, 30) + "…" : s)); }
     }
 
     private volatile long written = 0, quietUntil = 0, playEndAt = 0;
@@ -452,7 +458,7 @@ public class LiveSession {
     static final double BARGE_RMS = 6000;
     private int loud, readErr, micTick, voicedRun;
     private boolean localVad, talking, manual, manualFailed, activity;
-    private volatile long endAt = 0;
+    private volatile long endAt = 0; private volatile boolean nudged;
     private long talkStart = 0; private volatile int pendingEnds = 0; private int endMs = 700;
     private double noise;
     private long lastVoice;
