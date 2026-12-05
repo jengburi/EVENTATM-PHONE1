@@ -620,6 +620,11 @@ public class AiCamActivity extends Activity {
         LinearLayout mic = card(st);
         mic.addView(text("마이크 (통역·라이브·녹화 모두 적용)", 15, TXT, true));
         chips(mic, MicPick.NAMES, 2, prefs.getInt("micSrc", 0), i -> { prefs.edit().putInt("micSrc", i).apply(); toast("마이크: " + MicPick.NAMES[i] + (MicPick.find(this) == null && i != 0 ? " (지금 연결 안 됨 → 자동)" : "")); });
+        mic.addView(label("마이크 소리 키우기 (라이브·통역 공통, 작게 들리면 올리세요)"));
+        float mg = prefs.getFloat("micGain", 3.0f);
+        int mgs = 2;
+        for (int i = 0; i < GAINS.length; i++) if (Math.abs(GAINS[i] - mg) < 0.01f) mgs = i;
+        chips(mic, new String[]{"1배", "2배", "3배", "4배"}, 4, mgs, i -> { prefs.edit().putFloat("micGain", GAINS[i]).apply(); toast("마이크 " + (int) GAINS[i] + "배 (다음 라이브부터)"); });
         smallBtn(row(mic), "연결된 마이크 보기").setOnClickListener(v -> {
             android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
             StringBuilder sb = new StringBuilder();

@@ -143,6 +143,9 @@ public class LiveSession {
                 }
             } catch (Exception ignored) { }
             rec.startRecording();
+            boolean recOk = rec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING;
+            log.log(recOk ? "🎤 라이브 마이크 녹음 시작됨" : "🎤 라이브 마이크를 시작하지 못했어요 (다른 앱이 마이크를 쓰는 중일 수 있어요)");
+            if (!recOk) ui.onState("마이크를 시작하지 못했어요. 다른 앱(녹음·통화)을 끄고 다시 눌러 주세요");
             startFrames();
             short[] buf = new short[frame];
             gain = btOn ? 1f : AudioQ.gain(ctx);
@@ -155,10 +158,23 @@ public class LiveSession {
                 }
                 prefs.edit().putString("liveModel", model).putInt("liveModelVer", appVer(ctx)).apply();
                 ui.onState(reconnects == 0 ? "🔴 라이브 중 — 편하게 말 걸어 보세요" : "🔴 다시 연결됐어요");
+                if (reconnects == 0) { // 연결되자마자 짧게 인사 → 소리가 나오는지 바로 알 수 있게
+                    try {
+                        sendJson(new JSONObject().put("clientContent", new JSONObject()
+                                .put("turns", new JSONArray().put(new JSONObject().put("role", "user")
+                                        .put("parts", new JSONArray().put(new JSONObject().put("text", "(라이브 시작) 한 문장으로 짧게 인사해.")))))
+                                .put("turnComplete", true)).toString());
+                    } catch (Exception ignored) { }
+                }
                 // 오디오 루프는 읽고 보내기만 (사진은 따로 도는 스레드가 보냄)
                 while (running && !closed) {
                     int n = rec.read(buf, 0, frame);
-                    if (n <= 0) continue;
+                    if (n <= 0) {
+                        if (++readErr == 20) { log.log("🎤 마이크 소리가 안 들어와요 (" + n + ")"); ui.onState("마이크 소리가 안 들어와요. 라이브를 껐다 다시 켜 주세요"); }
+                        if (n < 0) Thread.sleep(50);
+                        continue;
+                    }
+                    readErr = 0;
                     double level = rms(buf, n);
                     // 웹캠 마이크는 멀어서 소리가 작음 → 통역과 같은 배율(설정 micGain, 기본 3배)로 키워서 보냄
                     for (int i = 0; i < n; i++) { int v = Math.round(buf[i] * gain); buf[i] = (short) Math.max(-32768, Math.min(32767, v)); }
@@ -207,7 +223,7 @@ public class LiveSession {
                             .put("realtimeInputConfig", new JSONObject().put("automaticActivityDetection", new JSONObject()
                                     .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                                     .put("prefixPaddingMs", 200)
-                                    .put("silenceDurationMs", 800)))
+                                    .put("silenceDurationMs", 500)))
                             .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sys + "\n항상 한국어로, 짧게 소리 내어 대답해."))))
                             .put("inputAudioTranscription", new JSONObject())
                             .put("contextWindowCompression", new JSONObject().put("slidingWindow", new JSONObject()));
@@ -227,7 +243,12 @@ public class LiveSession {
             }
         });
         setup.await(15, TimeUnit.SECONDS);
-        if (!ready) { log.log("라이브 연결 실패: " + err[0]); try { ws.cancel(); } catch (Exception ignored) { } return false; }
+        if (!ready) {
+            log.log("라이브 연결 실패: " + err[0]);
+            try { ws.cancel(); } catch (Exception ignored) { }
+            if (!noThinkCfg) { noThinkCfg = true; log.log("생각 끄기 설정 없이 다시 연결해요"); return connect(model, sys); }
+            return false;
+        }
         log.log("라이브 연결됨 (" + model + ")");
         return true;
     }
@@ -283,7 +304,8 @@ public class LiveSession {
     static final int TAIL_MS = 200;
     /** 이 크기 이상이면 AI 가 말하는 중에도 사람 목소리로 보고 그대로 보냄 */
     static final double BARGE_RMS = 6000;
-    private int loud;
+    private int loud, readErr;
+    private static volatile boolean noThinkCfg;
     private float gain = 1f;
     private android.media.audiofx.AcousticEchoCanceler aec;
     private Thread frames;
@@ -303,6 +325,8 @@ public class LiveSession {
 
     private JSONObject gen() throws org.json.JSONException {
         JSONObject g = new JSONObject().put("responseModalities", new JSONArray().put(audioOut ? "AUDIO" : "TEXT"));
+        // 생각 단계를 끄면 대답이 바로 나와요 (안 받아 주는 모델이면 빼고 다시 연결)
+        if (!noThinkCfg) g.put("thinkingConfig", new JSONObject().put("thinkingBudget", 0));
         return g;
     }
 
