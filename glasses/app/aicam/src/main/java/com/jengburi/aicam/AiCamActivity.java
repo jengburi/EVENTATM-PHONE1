@@ -643,6 +643,9 @@ public class AiCamActivity extends Activity {
         sw(lm, "말 끝나면 바로 대답 (막대가 1~2칸으로 내려가면 휴대폰이 바로 대답 요청, 끄면 구글 서버가 판단)", "liveLocalVad", true);
         sw(lm, "휴대폰이 직접 말 끝 판단 (실험 · 대답이 안 오면 끄세요)", "liveManual", false);
         sw(lm, "AI가 말할 때 끊고 말하기 (스피커 소리를 내 말로 착각하면 꺼 두세요)", "liveBarge", false);
+        lm.addView(label("라이브 AI 목소리"));
+        int vSel = java.util.Arrays.asList(LiveSession.VOICE_IDS).indexOf(prefs.getString("liveVoice", ""));
+        chips(lm, LiveSession.VOICE_NAMES, 3, Math.max(0, vSel), i -> { prefs.edit().putString("liveVoice", LiveSession.VOICE_IDS[i]).apply(); toast("목소리: " + LiveSession.VOICE_NAMES[i] + " (다음 라이브부터)"); });
         lm.addView(label("주변 소음 (내 말을 알아듣는 기준)"));
         chips(lm, LiveSession.SENS_NAMES, 3, prefs.getInt("liveSens", 1), i -> { prefs.edit().putInt("liveSens", i).apply(); toast("주변 소음: " + LiveSession.SENS_NAMES[i] + " (다음 라이브부터)"); });
         lm.addView(label("조용한 곳: 작게 말해도 알아들어요 · 시끄러운 곳: 막대가 더 많이 올라가야 말로 쳐요 (TV·사람 소리 무시)"));

@@ -176,7 +176,8 @@ public class LiveSession {
             manualFailed = false; manual = localVad && prefs.getBoolean("liveManual", false); pendingEnds = 0;
             endMs = 500;
             log.log(manual ? "🎤 말 끝 판단: 휴대폰이 직접 (실험)" : localVad ? "🎤 말 끝 판단: 서버 + 휴대폰이 '말 끝' 알려 주기 (막대 1~2칸으로 0.5초)" : "🎤 말 끝 판단: 서버");
-            log.log("라이브 시작 (앱 " + appVerName(ctx) + ")");
+            int vi = java.util.Arrays.asList(VOICE_IDS).indexOf(prefs.getString("liveVoice", ""));
+            log.log("라이브 시작 (앱 " + appVerName(ctx) + " · 목소리 " + (vi < 0 ? "기본" : VOICE_NAMES[vi]) + ")");
             log.log("🎤 주변 소음 설정: " + SENS_NAMES[sens] + " (소리 " + (int) voiceMin + " 넘으면 말로 인식)");
             talking = false; noise = 0; voicedRun = 0; pre.clear(); // 휴대폰·블루투스 마이크는 키우지 않음 (키우면 AI 목소리까지 크게 들어감)
             while (running) {
@@ -397,6 +398,7 @@ public class LiveSession {
             log.log("라이브 연결 실패: " + err[0]);
             try { ws.cancel(); } catch (Exception ignored) { }
             if (manual) { manual = false; manualFailed = true; endMs = END_SILENCE_MS; log.log("🎤 휴대폰 판단 방식이 연결이 안 돼서 '서버가 판단' 방식으로 다시 연결해요"); return connect(model, sys); }
+            if (!noVoice && !prefs.getString("liveVoice", "").isEmpty()) { noVoice = true; log.log("고른 목소리를 이 모델이 안 받아서 기본 목소리로 다시 연결해요"); return connect(model, sys); }
             if (!noThinkCfg) { noThinkCfg = true; log.log("생각 끄기 설정 없이 다시 연결해요"); return connect(model, sys); }
             return false;
         }
@@ -489,7 +491,10 @@ public class LiveSession {
                     .put("data", Base64.encodeToString(pcm, Base64.NO_WRAP)).put("mimeType", "audio/pcm;rate=16000"))).toString());
         } catch (Exception ignored) { }
     }
-    private static volatile boolean noThinkCfg;
+    private static volatile boolean noThinkCfg, noVoice;
+    /** 라이브 목소리: 보여줄 이름 / Gemini 목소리 이름 ("" = 기본) */
+    public static final String[] VOICE_NAMES = {"기본", "여성·또렷함", "여성·산뜻함", "여성·젊음", "여성·밝음", "남성·경쾌함", "남성·차분함", "남성·신남", "남성·단단함"};
+    public static final String[] VOICE_IDS = {"", "Kore", "Aoede", "Leda", "Zephyr", "Puck", "Charon", "Fenrir", "Orus"};
     private float gain = 1f, curGain = 1f; private boolean autoGain; private double env = 300;
     private android.media.audiofx.AcousticEchoCanceler aec;
     private long zeroSince = 0; private int srcTry = 0; private boolean zeroWarned = false;
@@ -526,6 +531,10 @@ public class LiveSession {
         JSONObject g = new JSONObject().put("responseModalities", new JSONArray().put(audioOut ? "AUDIO" : "TEXT"));
         // 생각 단계를 끄면 대답이 바로 나와요 (안 받아 주는 모델이면 빼고 다시 연결)
         if (!noThinkCfg) g.put("thinkingConfig", new JSONObject().put("thinkingBudget", 0));
+        // AI 목소리 고르기 (설정 '라이브 목소리')
+        String v = prefs.getString("liveVoice", "");
+        if (audioOut && !v.isEmpty() && !noVoice) g.put("speechConfig", new JSONObject().put("voiceConfig",
+                new JSONObject().put("prebuiltVoiceConfig", new JSONObject().put("voiceName", v))));
         return g;
     }
 
