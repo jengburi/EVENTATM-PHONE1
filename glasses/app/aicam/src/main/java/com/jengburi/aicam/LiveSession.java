@@ -263,16 +263,21 @@ public class LiveSession {
                         if (diagAt > 0) log.log("🎤 10초 소리: 최대 " + (int) peak + " · 바닥 " + (int) noise + (autoGain ? " · 자동 " + Math.round(curGain) + "배" : "") + (aiSpeaking() ? " · AI 말하는 중" : ""));
                         diagAt = now; peak = 0;
                     }
-                    if (!manual) {
-                        // 서버가 말 시작·끝을 판단하는 방식: 소리는 항상 보냄
-                        sendAudio(pcm);
-                        if (!localVad) continue;
-                    }
+                    if (!manual && !localVad) { sendAudio(pcm); continue; } // 서버가 다 판단: 소리 그대로
+                    // 기본(gate): 내 말일 때만 진짜 소리, 아닐 땐 '조용함'을 보냄
+                    // → 바깥 소음·바람을 서버가 말로 착각해서 대답을 끊거나(끼어들기) 늦게 하는 일이 없음
+                    boolean gate = !manual;
                     // ── 휴대폰이 판단: 막대 3칸 이상 = 말하는 중, 1~2칸으로 떨어지면 = 말 끝 → 바로 대답 ──
                     if (!talking) {
-                        if (manual) { pre.addLast(pcm); while (pre.size() > 5) pre.removeFirst(); } // 말 첫머리 0.5초 보관
-                        if (voiced && ++voicedRun >= 2) { talking = true; activity = false; lastVoice = now; talkStart = now; voicedTotal = 2; log.log("🎤 말 시작 (소리 " + (int) level + " / 기준 " + (int) th + ")"); }
-                        else if (!voiced) voicedRun = 0;
+                        pre.addLast(pcm); while (pre.size() > 5) pre.removeFirst(); // 말 첫머리 0.5초 보관
+                        if (voiced && ++voicedRun >= 2) {
+                            talking = true; activity = false; lastVoice = now; talkStart = now; voicedTotal = 2;
+                            log.log("🎤 말 시작 (소리 " + (int) level + " / 기준 " + (int) th + ")");
+                            if (gate) { for (byte[] b0 : pre) sendAudio(b0); pre.clear(); }
+                        } else {
+                            if (!voiced) voicedRun = 0;
+                            if (gate) sendAudio(new byte[pcm.length]);
+                        }
                     } else {
                         if (voiced) { lastVoice = now; voicedTotal++; }
                         if (manual) {
@@ -286,7 +291,7 @@ public class LiveSession {
                                     pre.clear();
                                 }
                             } else sendAudio(pcm);
-                        }
+                        } else sendAudio(pcm);
                         boolean tooLong = now - talkStart > 25000; // 소음이 계속돼도 25초면 끊고 대답하게
                         if (now - lastVoice >= endMs || tooLong) {
                             talking = false; voicedRun = 0;
@@ -302,10 +307,9 @@ public class LiveSession {
                                     }
                                 }
                                 activity = false; pre.clear();
-                            } else if (voicedTotal >= 5) {
-                                sendJson("{\"realtimeInput\":{\"audioStreamEnd\":true}}");
-                                log.log("🎤 말 끝 → 바로 대답 요청");
-                                endAt = now;
+                            } else {
+                                pre.clear();
+                                if (voicedTotal >= 5) { log.log("🎤 말 끝 → 조용함 보냄 (서버가 바로 대답)"); endAt = now; }
                             }
                             voicedTotal = 0;
                         }
