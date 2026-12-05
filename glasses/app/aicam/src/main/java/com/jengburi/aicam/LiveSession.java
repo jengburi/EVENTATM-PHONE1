@@ -272,7 +272,9 @@ public class LiveSession {
                         diagAt = now; peak = 0;
                     }
                     // 말 끝나고 4초가 지나도 대답이 없으면 "못 들었어요, 한 번 더 말해 주세요" 알려 줌
-                    if (endAt > 0 && !talking && !aiSpeaking() && now - endAt > MISS_MS) {
+                    // 서버가 내 말을 적기 시작했으면(알아들었으면) 대답이 늦는 것뿐 → 12초까지 기다림
+                    boolean heard = heardAt >= endTalkStart;
+                    if (endAt > 0 && !talking && !aiSpeaking() && now - endAt > (heard ? 12000 : MISS_MS)) {
                         log.log("🎤 대답이 없어요 → '한 번 더 말해 주세요' 안내");
                         endAt = 0;
                         ui.onMissed();
@@ -291,7 +293,7 @@ public class LiveSession {
                         } else {
                             if (!voiced) voicedRun = 0;
                             WebSocket wg = ws;
-                            if (gate && (wg == null || wg.queueSize() < 64000)) sendAudio(quiet(buf, n, level)); // 완전 0 은 '소리 끊김'으로 여겨서 서버가 계속 기다림 → 아주 작은 진짜 소리로
+                            if (gate && (wg == null || wg.queueSize() < 64000)) sendAudio(muted ? pcm : quiet(buf, n, level)); // AI 말하는 중엔 완전 0 (작게라도 AI 목소리를 보내면 내 말로 적힘) // 완전 0 은 '소리 끊김'으로 여겨서 서버가 계속 기다림 → 아주 작은 진짜 소리로
                         }
                     } else {
                         if (voiced) { lastVoice = now; voicedTotal++; }
@@ -324,7 +326,7 @@ public class LiveSession {
                                 activity = false; pre.clear();
                             } else {
                                 pre.clear();
-                                if (voicedTotal >= 5) { log.log("🎤 말 끝 → 조용함 보냄 (서버가 바로 대답)"); endAt = now; nudged = false; }
+                                if (voicedTotal >= 5) { log.log("🎤 말 끝 → 조용함 보냄 (서버가 바로 대답)"); endAt = now; endTalkStart = talkStart; nudged = false; }
                             }
                             voicedTotal = 0;
                         }
@@ -424,7 +426,7 @@ public class LiveSession {
             }
             JSONObject in = sc.optJSONObject("inputTranscription");
             // 내 말은 조각조각 보여 주면 타자 치듯 느려 보임 → 다 모아서 한 번에 보여 줌
-            if (in != null) student.append(in.optString("text"));
+            if (in != null) { String it = in.optString("text"); student.append(it); if (!it.trim().isEmpty()) heardAt = System.currentTimeMillis(); }
             JSONObject turn = sc.optJSONObject("modelTurn");
             if (turn != null) pendingEnds = 0;
             if (turn != null && !gotFirst) { gotFirst = true; log.log("🤖 AI 첫 대답 받음 (연결 정상)"); }
@@ -470,7 +472,8 @@ public class LiveSession {
     static final double BARGE_RMS = 6000;
     private int loud, readErr, micTick, voicedRun;
     private boolean localVad, talking, manual, manualFailed, activity;
-    static final int MISS_MS = 4000;
+    static final int MISS_MS = 5000;
+    private volatile long heardAt = 0, endTalkStart = 0;
     private volatile int msgCount = 0; private volatile boolean gotFirst;
     private volatile long endAt = 0; private volatile boolean nudged;
     private long talkStart = 0; private volatile int pendingEnds = 0; private int endMs = 700;
