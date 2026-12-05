@@ -310,6 +310,7 @@ public class LiveSession {
                 }
                 try { ws.close(1000, "bye"); } catch (Exception ignored) { }
                 if (!running) break;
+                if (manual) { manual = false; manualFailed = true; log.log("🎤 휴대폰 판단 방식에서 연결이 끊겨서 '서버가 판단' 방식으로 바꿔요"); }
                 reconnects++;
                 log.log("라이브 연결이 끊겨서 다시 연결할게요 (" + reconnects + ")");
                 if (reconnects > 5) { ui.onState("라이브 연결이 계속 끊겨요. 잠시 뒤 다시 시작해 주세요"); break; }
@@ -358,10 +359,12 @@ public class LiveSession {
             @Override public void onMessage(WebSocket w, ByteString bytes) { handle(bytes.utf8(), setup); }
             @Override public void onFailure(WebSocket w, Throwable t, Response r) {
                 err[0] = t.getMessage() + (r != null ? " (" + r.code() + ")" : "");
+                if (ready && running) log.log("라이브 연결 끊김: " + err[0]);
                 closed = true; setup.countDown();
             }
             @Override public void onClosed(WebSocket w, int code, String reason) {
                 if (!ready) err[0] = "연결 닫힘 " + code + " " + reason;
+                else if (running) log.log("라이브 연결 닫힘: " + code + " " + reason);
                 closed = true; setup.countDown();
             }
         });
@@ -369,6 +372,7 @@ public class LiveSession {
         if (!ready) {
             log.log("라이브 연결 실패: " + err[0]);
             try { ws.cancel(); } catch (Exception ignored) { }
+            if (manual) { manual = false; manualFailed = true; endMs = END_SILENCE_MS; log.log("🎤 휴대폰 판단 방식이 연결이 안 돼서 '서버가 판단' 방식으로 다시 연결해요"); return connect(model, sys); }
             if (!noThinkCfg) { noThinkCfg = true; log.log("생각 끄기 설정 없이 다시 연결해요"); return connect(model, sys); }
             return false;
         }
