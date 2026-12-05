@@ -77,6 +77,7 @@ public class AppCore {
             if (s == TextToSpeech.SUCCESS) { tts.setLanguage(Locale.KOREAN); ttsReady = true; }
         });
         ble.listener = this::onPacket;
+        ble.fileListener = this::onGlassesPhoto;
         interp = new Interpreter(this);
         ble.preferredAddress = prefs.getString("glassesAddr", "");
         wakeWord = new WakeWord(this);
@@ -349,7 +350,20 @@ public class AppCore {
     }
 
     // ---------- 안경 버튼 ----------
+    /** XK 안경이 버튼으로 직접 찍어 보낸 사진 */
+    private volatile byte[] pushedJpeg;
+    private volatile long pushedAt;
+    private void onGlassesPhoto(byte[] jpeg) {
+        pushedJpeg = jpeg; pushedAt = System.currentTimeMillis();
+        log("안경 버튼 사진 받음");
+        action("안경 AI 버튼", parseAction(prefs.getString("actM88", "")));
+    }
+
     private void onPacket(byte[] p) {
+        if (ble.aix) {
+            if (!busy) log("XK 안경 신호: " + GlassesBle.hex(java.util.Arrays.copyOf(p, Math.min(p.length, 16))));
+            return;
+        }
         if (ble.jianyun) {
             if (GlassesBle.isJyAiButton(p)) {
                 log("M88 AI 버튼");
@@ -770,6 +784,14 @@ public class AppCore {
             return jpeg;
         }
         ble.connect();
+        if (ble.aix) {
+            byte[] jpeg = pushedJpeg;
+            if (jpeg != null && System.currentTimeMillis() - pushedAt < 15000) pushedJpeg = null;
+            else { say("찍을게요"); jpeg = ble.aixCapture(); }
+            lastJpeg = jpeg;
+            Ui u = ui; if (u != null) u.onPhoto(jpeg);
+            return jpeg;
+        }
             say("찍을게요");
             ble.takePhoto();
             Thread.sleep(500);

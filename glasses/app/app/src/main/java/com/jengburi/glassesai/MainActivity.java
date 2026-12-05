@@ -965,7 +965,7 @@ public class MainActivity extends Activity implements AppCore.Ui {
         @Override public void run() {
             int b = core.ble.battery;
             boolean conn = core.ble.isConnected();
-            statusConn.setText(conn ? (core.ble.jianyun ? "M88 안경" : "S1Pro 안경") : "안경 연결 안 됨");
+            statusConn.setText(conn ? (core.ble.aix ? "XK 안경" : core.ble.jianyun ? "M88 안경" : "S1Pro 안경") : "안경 연결 안 됨");
             statusDot.setBackground(round(conn ? GREEN : 0xFFB8BEC8, 4));
             statusLine.setText(conn ? "연결됨" + (b >= 0 ? " · 배터리 " + b + "%" + (core.ble.charging ? " 충전 중" : "") : "") : "블루투스로 안경을 연결해 주세요");
             StringBuilder s = new StringBuilder();

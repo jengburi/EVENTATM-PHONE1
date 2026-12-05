@@ -74,7 +74,7 @@ public class GlassesBle {
     public boolean isConnected() { return gatt != null && cmdChar != null; }
 
     /** 같은 방식(DANHAI)으로 알려진 안경 이름 앞부분 */
-    static final String[] KNOWN = {"S1PRO", "M88"};
+    static final String[] KNOWN = {"S1PRO", "M88", "XKTWO"};
 
     /** 앱에서 고른 안경 주소 (비어 있으면 이름으로 자동 선택) */
     public volatile String preferredAddress = "";
@@ -114,8 +114,10 @@ public class GlassesBle {
         gattEvents.clear();
         gatt = dev.connectGatt(ctx, false, callback, BluetoothDevice.TRANSPORT_LE);
         waitEvent("connected", 15);
+        try { if (gatt.requestMtu(512)) waitEvent("mtu", 5); } catch (Exception e) { log.log("MTU 요청 응답 없음 (계속 진행)"); }
         gatt.discoverServices();
         waitEvent("services", 15);
+        aix = false;
         BluetoothGattService s = gatt.getService(SERVICE);
         BluetoothGattService j = gatt.getService(JY_CAM_SERVICE);
         if (s != null) {
@@ -136,8 +138,23 @@ public class GlassesBle {
             jyName = dev.getName() == null ? "M88" : dev.getName();
             jyMac = dev.getAddress().replace(":", "");
             log.log("안경 연결 완료 (M88 방식)");
+        } else if (gatt.getService(AIX_SERVICE) != null) {
+            BluetoothGattService x = gatt.getService(AIX_SERVICE);
+            jianyun = false;
+            aix = true;
+            aixBuf.reset();
+            cmdChar = x.getCharacteristic(AIX_WRITE);
+            if (cmdChar == null) throw new Exception("XK 안경 쓰기 통로를 찾지 못했어요");
+            enableNotify(x.getCharacteristic(AIX_NOTIFY));
+            BluetoothGattService bs = gatt.getService(BATT_SERVICE);
+            if (bs != null) {
+                battChar = bs.getCharacteristic(BATT_LEVEL);
+                try { enableNotify(battChar); } catch (Exception ignored) { }
+            }
+            log.log("안경 연결 완료 (XK two mini 방식)");
+            requestBattery();
         } else {
-            throw new Exception("이 안경의 명령 통로(AA12 / 57FF)를 찾지 못했어요. 아직 지원하지 않는 방식이에요");
+            throw new Exception("이 안경의 명령 통로(AA12 / 57FF / 7E40)를 찾지 못했어요. 아직 지원하지 않는 방식이에요");
         }
     }
 
@@ -180,6 +197,151 @@ public class GlassesBle {
         try { send(jyPacket(0x08, 0x00)); } catch (Exception ignored) { }
     }
 
+    // ---- XK two mini (AIXcore) 방식 ----
+    // 틀: CD | 길이(2)=전체-3 | 종류 | 01 | 키 | 데이터길이(2) | 데이터  (빅엔디언, 체크섬 없음)
+    static final UUID AIX_SERVICE = UUID.fromString("7e400001-b5a3-f393-e0a9-e50e24dcca9d");
+    static final UUID AIX_WRITE = UUID.fromString("7e400002-b5a3-f393-e0a9-e50e24dcca9d");
+    static final UUID AIX_NOTIFY = UUID.fromString("7e400003-b5a3-f393-e0a9-e50e24dcca9d");
+    static final UUID BATT_SERVICE = uuid16(0x180F), BATT_LEVEL = uuid16(0x2A19);
+    public volatile boolean aix;
+    private BluetoothGattCharacteristic battChar;
+    private final java.io.ByteArrayOutputStream aixBuf = new java.io.ByteArrayOutputStream();
+    private final LinkedBlockingQueue<byte[]> aixFrames = new LinkedBlockingQueue<>();
+    private final java.util.concurrent.atomic.AtomicBoolean aixBusy = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** 안경이 스스로 보낸 사진(안경 버튼으로 찍은 것)을 받는 리스너 */
+    public interface FileListener { void onFile(byte[] jpeg); }
+    public volatile FileListener fileListener;
+
+    static byte[] aixFrame(int type, int key, int... data) {
+        int total = 8 + data.length;
+        byte[] p = new byte[total];
+        p[0] = (byte) 0xCD; p[1] = (byte) ((total - 3) >> 8); p[2] = (byte) (total - 3);
+        p[3] = (byte) type; p[4] = 1; p[5] = (byte) key;
+        p[6] = (byte) (data.length >> 8); p[7] = (byte) data.length;
+        for (int i = 0; i < data.length; i++) p[8 + i] = (byte) data[i];
+        return p;
+    }
+    static byte[] aixSet(int... data) { return aixFrame(0x12, 0x2E, data); }
+    /** 파일 틀 응답 (종류 26, 키 01) */
+    private void aixFileReply(int... data) throws Exception { send(aixFrame(0x26, 0x01, data), false); }
+
+    /** 알림 조각을 모아 완성된 틀만 넘긴다 */
+    private void aixFeed(byte[] v) {
+        synchronized (aixBuf) {
+            if (aixBuf.size() == 0 && (v.length == 0 || (v[0] & 0xFF) != 0xCD)) return; // 틀 시작이 아니면 버림
+            aixBuf.write(v, 0, v.length);
+            while (true) {
+                byte[] b = aixBuf.toByteArray();
+                if (b.length < 3) return;
+                if ((b[0] & 0xFF) != 0xCD) { aixBuf.reset(); return; }
+                int total = (((b[1] & 0xFF) << 8) | (b[2] & 0xFF)) + 3;
+                if (b.length < total) return;
+                byte[] f = java.util.Arrays.copyOf(b, total);
+                aixBuf.reset();
+                if (b.length > total) aixBuf.write(b, total, b.length - total);
+                onAixFrame(f);
+            }
+        }
+    }
+
+    private void onAixFrame(byte[] f) {
+        boolean file = f.length >= 9 && (f[3] & 0xFF) == 0x26;
+        if (file && (f[5] & 0xFF) == 0x02) return; // AI 음성 스트림은 아직 안 씀
+        if (file && (f[5] & 0xFF) == 0x01) {
+            aixFrames.offer(f);
+            // 앱이 요청하지 않았는데 사진이 오기 시작 → 안경 버튼으로 찍은 것
+            if ((f[8] & 0xFF) == 0x00 && aixBusy.compareAndSet(false, true)) {
+                new Thread(() -> {
+                    try {
+                        byte[] jpeg = aixReceive(15);
+                        FileListener l = fileListener;
+                        if (jpeg != null && l != null) l.onFile(jpeg);
+                    } catch (Exception e) { log.log("안경 사진 받기 실패: " + e.getMessage()); }
+                    finally { aixBusy.set(false); }
+                }).start();
+            }
+            return;
+        }
+        packets.offer(f);
+        PacketListener l = listener;
+        if (l != null) { try { l.onPacket(f); } catch (Exception ignored) { } }
+    }
+
+    static long sum(byte[] b, int off, int len) {
+        long s = 0;
+        for (int i = 0; i < len; i++) s += b[off + i] & 0xFF;
+        return s & 0xFFFFFFFFL;
+    }
+    static long u32(byte[] b, int off) {
+        return ((long) (b[off] & 0xFF) << 24) | ((b[off + 1] & 0xFF) << 16) | ((b[off + 2] & 0xFF) << 8) | (b[off + 3] & 0xFF);
+    }
+
+    /** 안경이 보내는 파일 하나를 끝까지 받는다 (START → DATA… → COMPLETE). */
+    private byte[] aixReceive(int sec) throws Exception {
+        java.util.TreeMap<Integer, byte[]> chunks = new java.util.TreeMap<>();
+        long size = -1;
+        boolean started = false;
+        long end = System.currentTimeMillis() + sec * 1000L;
+        while (true) {
+            long left = end - System.currentTimeMillis();
+            if (left <= 0) throw new Exception(started ? "사진 받는 중 시간이 초과됐어요" : "안경이 사진을 보내지 않았어요");
+            byte[] f = aixFrames.poll(left, TimeUnit.MILLISECONDS);
+            if (f == null) continue;
+            int inner = ((f[6] & 0xFF) << 8) | (f[7] & 0xFF);
+            if (inner < 1 || f.length < 8 + inner) continue;
+            int cmd = f[8] & 0xFF;
+            int d0 = 9, dlen = inner - 1;
+            if (cmd == 0x00) { // TRANSFER_START: TLV
+                started = true; chunks.clear();
+                for (int i = d0; i < d0 + dlen; ) {
+                    int tag = f[i] & 0xFF;
+                    if (tag == 0x07 && i + 5 <= d0 + dlen) { size = u32(f, i + 1); i += 5; }
+                    else if (tag == 0x08 || tag == 0x0B) i += 2;
+                    else if (tag == 0x09 && i + 1 < d0 + dlen) i += 2 + (f[i + 1] & 0xFF);
+                    else if (tag == 0x0A) i += 3;
+                    else break;
+                }
+                log.log("안경 사진 받기 시작" + (size > 0 ? " (" + size / 1024 + "KB)" : ""));
+                aixFileReply(0x02);
+                end = System.currentTimeMillis() + Math.max(sec, 20) * 1000L;
+            } else if (cmd == 0x0A) { // FILE_DATA: 조각 + 번호(2) + 체크섬(4)
+                if (dlen < 7) { aixFileReply(0x05); continue; }
+                int n = dlen - 6;
+                int idx = ((f[d0 + n] & 0xFF) << 8) | (f[d0 + n + 1] & 0xFF);
+                long chk = u32(f, d0 + n + 2);
+                if (sum(f, d0, n) != chk) { aixFileReply(0x05); continue; }
+                chunks.put(idx, java.util.Arrays.copyOfRange(f, d0, d0 + n));
+                aixFileReply(0x04);
+            } else if (cmd == 0x06) { // TRANSFER_COMPLETE: 전체 체크섬(4)
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                for (byte[] c : chunks.values()) out.write(c, 0, c.length);
+                byte[] all = out.toByteArray();
+                boolean ok = dlen < 4 || sum(all, 0, all.length) == u32(f, d0);
+                boolean whole = size <= 0 || all.length == size;
+                aixFileReply(0x0E, ok && whole ? 0x00 : (!ok ? 0x01 : 0x03));
+                if (!ok || !whole) throw new Exception("사진 데이터가 깨졌어요 (" + all.length + "B)");
+                log.log("안경 사진 " + all.length / 1024 + "KB 받음");
+                return all;
+            }
+        }
+    }
+
+    /** XK: AI 인식 촬영 → 블루투스로 사진(JPEG)을 받아 온다. */
+    public byte[] aixCapture() throws Exception {
+        if (!isConnected()) connect();
+        long wait = System.currentTimeMillis() + 15000;
+        while (!aixBusy.compareAndSet(false, true)) {
+            if (System.currentTimeMillis() > wait) throw new Exception("안경이 다른 사진을 보내는 중이에요");
+            Thread.sleep(200);
+        }
+        try {
+            aixFrames.clear();
+            send(aixSet(0x16, 0x01));
+            return aixReceive(15);
+        } finally { aixBusy.set(false); }
+    }
+
     private void enableNotify(BluetoothGattCharacteristic c) throws Exception {
         if (c == null) return;
         gatt.setCharacteristicNotification(c, true);
@@ -202,14 +364,20 @@ public class GlassesBle {
         }
     }
 
-    public void send(byte[] p) throws Exception {
+    public void send(byte[] p) throws Exception { send(p, true); }
+
+    private final Object writeLock = new Object();
+    void send(byte[] p, boolean show) throws Exception {
         if (!isConnected()) connect();
-        cmdChar.setValue(p);
-        cmdChar.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
-        gattEvents.clear();
-        if (!gatt.writeCharacteristic(cmdChar)) throw new Exception("명령 전송 실패");
-        waitEvent("write", 5);
-        log.log("→ " + hex(p));
+        synchronized (writeLock) {
+            cmdChar.setValue(p);
+            boolean noResp = aix && (cmdChar.getProperties() & BluetoothGattCharacteristic.PROPERTY_WRITE) == 0;
+            cmdChar.setWriteType(noResp ? BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE : BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+            gattEvents.clear();
+            if (!gatt.writeCharacteristic(cmdChar)) throw new Exception("명령 전송 실패");
+            if (noResp) Thread.sleep(15); else waitEvent("write", 5);
+        }
+        if (show) log.log("→ " + hex(p));
     }
 
     /** 특정 CMD 의 안경 응답을 기다린다. 데이터 부분(CMD 다음~CHK 앞)을 돌려준다. */
@@ -236,18 +404,21 @@ public class GlassesBle {
     /** 안경으로 영상 녹화 시작 (현재 M88만) */
     public void startVideo() throws Exception {
         if (jianyun) send(jyPacket(0x0a, 0x03));
+        else if (aix) send(aixSet(0x16, 0x04));
         else { send(packet(0x23, 0x00)); log.log("S1Pro 영상 녹화 시작"); } // AB 55 00 03 23 00 23 (버그 리포트로 확인)
         recording = true;
     }
 
     public void stopVideo() throws Exception {
         if (jianyun) send(jyPacket(0x0a, 0x04));
+        else if (aix) send(aixSet(0x16, 0x00));
         else { send(packet(0x24, 0x00)); log.log("S1Pro 영상 녹화 끝"); } // AB 55 00 03 24 00 24
         recording = false;
     }
 
     public void takePhoto() throws Exception {
         clearPackets();
+        if (aix) { send(aixSet(0x16, 0x02)); log.log("찰칵! (안경에 저장)"); return; }
         if (jianyun) {
             send(jyPacket(0x0a, 0x02));
             // 파일 수 알림(54 06 NN)을 최대 8초 기다림
@@ -268,6 +439,7 @@ public class GlassesBle {
 
     /** 안경 핫스팟을 켜고 SSID 를 돌려준다. */
     public String wifiOn() throws Exception {
+        if (aix) throw new Exception("XK 안경은 와이파이로 파일 가져오기를 아직 지원하지 않아요 (사진은 블루투스로 받아요)");
         if (jianyun) {
             // 54 13 01 → 안경 와이파이(AP) 켜기, 54 13 02 / 54 04 02 = 준비 완료
             clearPackets();
@@ -295,13 +467,14 @@ public class GlassesBle {
     }
 
     public void transferEnd() {
+        if (aix) return;
         if (jianyun) { try { sendBase(p20(0x54, 0x13, 0x00)); } catch (Exception ignored) { } return; }
         try { send(packet(CMD_TRANSFER_END, 0x30, 0x01)); } catch (Exception ignored) { }
     }
 
     public void close() {
         if (gatt != null) { try { gatt.disconnect(); gatt.close(); } catch (Exception ignored) { } }
-        gatt = null; cmdChar = null;
+        gatt = null; cmdChar = null; battChar = null; aix = false;
     }
 
     private final BluetoothGattCallback callback = new BluetoothGattCallback() {
@@ -312,17 +485,35 @@ public class GlassesBle {
         @Override public void onServicesDiscovered(BluetoothGatt g, int status) { gattEvents.offer("services"); }
         @Override public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor d, int status) { gattEvents.offer("desc"); }
         @Override public void onCharacteristicWrite(BluetoothGatt g, BluetoothGattCharacteristic c, int status) { gattEvents.offer("write"); }
+        @Override public void onMtuChanged(BluetoothGatt g, int mtu, int status) { gattEvents.offer("mtu"); }
+        @Override public void onCharacteristicRead(BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value, int status) {
+            if (BATT_LEVEL.equals(c.getUuid()) && value != null && value.length > 0) setStdBattery(value[0]);
+        }
+        @SuppressWarnings("deprecation")
+        @Override public void onCharacteristicRead(BluetoothGatt g, BluetoothGattCharacteristic c, int status) {
+            if (android.os.Build.VERSION.SDK_INT >= 33) return;
+            byte[] v = c.getValue();
+            if (BATT_LEVEL.equals(c.getUuid()) && v != null && v.length > 0) setStdBattery(v[0]);
+        }
         @Override public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value) {
-            if (value != null) deliver(value.clone());
+            if (value == null) return;
+            if (BATT_LEVEL.equals(c.getUuid())) { if (value.length > 0) setStdBattery(value[0]); return; }
+            if (aix) { aixFeed(value.clone()); return; }
+            deliver(value.clone());
         }
         @SuppressWarnings("deprecation")
         @Override public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c) {
             // Android 12 이하에서 호출됨 (13 이상은 위 메서드)
             if (android.os.Build.VERSION.SDK_INT >= 33) return;
             byte[] v = c.getValue();
-            if (v != null) deliver(v.clone());
+            if (v == null) return;
+            if (BATT_LEVEL.equals(c.getUuid())) { if (v.length > 0) setStdBattery(v[0]); return; }
+            if (aix) { aixFeed(v.clone()); return; }
+            deliver(v.clone());
         }
     };
+
+    private void setStdBattery(byte b) { int v = b & 0xFF; if (v <= 100) battery = v; }
 
     /** 안경 배터리 % (-1 = 아직 모름), 충전 중 여부 */
     public volatile int battery = -1;
@@ -355,6 +546,7 @@ public class GlassesBle {
     public void requestBattery() {
         try {
             if (!isConnected()) return;
+            if (aix) { if (battChar != null) gatt.readCharacteristic(battChar); return; }
             if (jianyun) sendBase(p20(0x0b)); else send(packet(0x17, 0x00));
         } catch (Exception ignored) { }
     }
