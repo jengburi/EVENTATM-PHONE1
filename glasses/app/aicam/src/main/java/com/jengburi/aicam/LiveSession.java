@@ -174,6 +174,7 @@ public class LiveSession {
             manualFailed = false; manual = localVad && prefs.getBoolean("liveManual", false); pendingEnds = 0;
             endMs = 500;
             log.log(manual ? "🎤 말 끝 판단: 휴대폰이 직접 (실험)" : localVad ? "🎤 말 끝 판단: 서버 + 휴대폰이 '말 끝' 알려 주기 (막대 1~2칸으로 0.5초)" : "🎤 말 끝 판단: 서버");
+            log.log("라이브 시작 (앱 " + appVerName(ctx) + ")");
             log.log("🎤 주변 소음 설정: " + SENS_NAMES[sens] + " (소리 " + (int) voiceMin + " 넘으면 말로 인식)");
             talking = false; noise = 0; voicedRun = 0; pre.clear(); // 휴대폰·블루투스 마이크는 키우지 않음 (키우면 AI 목소리까지 크게 들어감)
             while (running) {
@@ -264,7 +265,7 @@ public class LiveSession {
                         diagAt = now; peak = 0;
                     }
                     // 말이 끝났는데 1.5초 안에 대답이 안 오면 "이제 대답해" 하고 재촉 (서버가 말 끝을 놓친 경우)
-                    if (!manual && localVad && endAt > 0 && !nudged && !talking && now - endAt > 1500 && !aiSpeaking()) {
+                    if (!manual && localVad && endAt > 0 && !nudged && !talking && now - endAt > 1200 && !aiSpeaking()) {
                         nudged = true;
                         sendJson("{\"clientContent\":{\"turns\":[],\"turnComplete\":true}}");
                         log.log("🎤 대답이 없어서 재촉했어요");
@@ -282,7 +283,7 @@ public class LiveSession {
                             if (gate) { for (byte[] b0 : pre) sendAudio(b0); pre.clear(); }
                         } else {
                             if (!voiced) voicedRun = 0;
-                            if (gate) sendAudio(new byte[pcm.length]);
+                            if (gate) sendAudio(quiet(buf, n, level)); // 완전 0 은 '소리 끊김'으로 여겨서 서버가 계속 기다림 → 아주 작은 진짜 소리로
                         }
                     } else {
                         if (voiced) { lastVoice = now; voicedTotal++; }
@@ -490,6 +491,18 @@ public class LiveSession {
         WebSocket w = ws;
         if (w == null) return;
         synchronized (sendLock) { w.send(j); }
+    }
+
+    /** 주변 소리를 아주 작게(소리 40 정도) 줄인 것 — 서버가 '조용하다'고 바로 알아채게 */
+    static byte[] quiet(short[] b, int n, double level) {
+        double f = level > 40 ? 40.0 / level : 1.0;
+        short[] q = new short[n];
+        for (int i = 0; i < n; i++) q[i] = (short) Math.round(b[i] * f);
+        return Mic.bytes(q, n);
+    }
+
+    static String appVerName(Context c) {
+        try { return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName; } catch (Exception e) { return "?"; }
     }
 
     static double rms(short[] b, int n) {
