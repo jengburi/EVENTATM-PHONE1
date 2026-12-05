@@ -166,6 +166,7 @@ public class LiveSession {
             startFrames();
             short[] buf = new short[frame];
             gain = voip ? 1f : AudioQ.gain(ctx);
+            autoGain = voip; env = 300;
             localVad = prefs.getBoolean("liveLocalVad", true);
             talking = false; noise = 0; voicedRun = 0; pre.clear(); // 휴대폰·블루투스 마이크는 키우지 않음 (키우면 AI 목소리까지 크게 들어감)
             while (running) {
@@ -198,15 +199,24 @@ public class LiveSession {
                     double level = rms(buf, n);
                     if (++micTick % 3 == 0) { // 0.3초마다 마이크 표시
                         boolean listen = !aiSpeaking() || barge();
-                        ui.onMic(listen, (float) Math.min(1.0, level / 6000.0));
+                        ui.onMic(listen, (float) Math.min(1.0, level * curGain / 4000.0));
                     }
                     // 웹캠 마이크는 멀어서 소리가 작음 → 통역과 같은 배율(설정 micGain, 기본 3배)로 키워서 보냄
-                    for (int i = 0; i < n; i++) { int v = Math.round(buf[i] * gain); buf[i] = (short) Math.max(-32768, Math.min(32767, v)); }
+                    // 휴대폰 통화 모드 마이크는 소리를 아주 작게 줌 (말해도 100 정도) → 자동으로 키움
+                    float g = gain;
+                    if (autoGain) {
+                        double raw = level;
+                        if (!aiSpeaking()) env = raw > env ? env * 0.6 + raw * 0.4 : Math.max(60, env * 0.9995);
+                        g = (float) Math.max(1.0, Math.min(30.0, 2500.0 / Math.max(env, 60)));
+                        curGain = g;
+                    }
+                    for (int i = 0; i < n; i++) { int v = Math.round(buf[i] * g); buf[i] = (short) Math.max(-32768, Math.min(32767, v)); }
+                    level = level * g;
                     byte[] pcm = Mic.bytes(buf, n);
                     // AI 가 말하는 중엔 작은 소리(스피커 울림)만 막고, 사람이 크게 말하면 그대로 보내 끼어들 수 있게
                     if (aiSpeaking()) {
                         // 기본은 AI가 말하는 동안 마이크를 막아서, AI 목소리를 내 말로 잘못 알아듣지 않게
-                        loud = barge() && level * gain >= BARGE_RMS ? loud + 1 : 0;
+                        loud = barge() && level >= BARGE_RMS ? loud + 1 : 0;
                         if (loud < 4) java.util.Arrays.fill(pcm, (byte) 0);
                     } else loud = 0;
                     // 소리는 항상 보냄 (서버가 말 시작·끝을 판단). 3.2.5 와 똑같이 동작하는 게 기본.
@@ -220,7 +230,7 @@ public class LiveSession {
                     long now = System.currentTimeMillis();
                     if (!muted) peak = Math.max(peak, level);
                     if (now - diagAt >= 10000) { // 10초마다 소리 크기 기록 (감도 맞추기용)
-                        if (diagAt > 0) log.log("🎤 10초 소리: 최대 " + (int) peak + " · 바닥 " + (int) noise + (aiSpeaking() ? " · AI 말하는 중" : ""));
+                        if (diagAt > 0) log.log("🎤 10초 소리: 최대 " + (int) peak + " · 바닥 " + (int) noise + (autoGain ? " · 자동 " + Math.round(curGain) + "배" : "") + (aiSpeaking() ? " · AI 말하는 중" : ""));
                         diagAt = now; peak = 0;
                     }
                     if (!talking) {
@@ -317,7 +327,8 @@ public class LiveSession {
                 playEndAt = 0;
             }
             JSONObject in = sc.optJSONObject("inputTranscription");
-            if (in != null) { student.append(in.optString("text")); ui.onPartial("student", student.toString().trim()); }
+            // 내 말은 조각조각 보여 주면 타자 치듯 느려 보임 → 다 모아서 한 번에 보여 줌
+            if (in != null) student.append(in.optString("text"));
             JSONObject turn = sc.optJSONObject("modelTurn");
             if (turn != null) {
                 flushStudent();
@@ -374,7 +385,7 @@ public class LiveSession {
         } catch (Exception ignored) { }
     }
     private static volatile boolean noThinkCfg;
-    private float gain = 1f;
+    private float gain = 1f, curGain = 1f; private boolean autoGain; private double env = 300;
     private android.media.audiofx.AcousticEchoCanceler aec;
     private Thread frames;
     private final Object sendLock = new Object();
