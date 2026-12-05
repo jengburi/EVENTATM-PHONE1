@@ -216,10 +216,15 @@ public class LiveSession {
                     // (휴대폰이 말소리를 못 알아채도 서버 판단은 그대로라 못 듣는 일은 없음)
                     boolean muted = aiSpeaking() && loud < 4;
                     if (!muted) noise = noise <= 0 ? level : (level < noise ? noise * 0.9 + level * 0.1 : noise * 0.998 + level * 0.002);
-                    boolean voiced = !muted && level > Math.max(noise * 2.5, VOICE_MIN);
+                    boolean voiced = !muted && level > Math.max(noise * 2.0, VOICE_MIN);
                     long now = System.currentTimeMillis();
+                    if (!muted) peak = Math.max(peak, level);
+                    if (now - diagAt >= 10000) { // 10초마다 소리 크기 기록 (감도 맞추기용)
+                        if (diagAt > 0) log.log("🎤 10초 소리: 최대 " + (int) peak + " · 바닥 " + (int) noise + (aiSpeaking() ? " · AI 말하는 중" : ""));
+                        diagAt = now; peak = 0;
+                    }
                     if (!talking) {
-                        if (voiced && ++voicedRun >= 2) { talking = true; lastVoice = now; log.log("🎤 말 시작 (소리 " + (int) level + " / 기준 " + (int) Math.max(noise * 2.5, VOICE_MIN) + ")"); }
+                        if (voiced && ++voicedRun >= 2) { talking = true; lastVoice = now; log.log("🎤 말 시작 (소리 " + (int) level + " / 기준 " + (int) Math.max(noise * 2.0, VOICE_MIN) + ")"); }
                         else if (!voiced) voicedRun = 0;
                     } else {
                         if (voiced) lastVoice = now;
@@ -307,7 +312,9 @@ public class LiveSession {
             if (sc.optBoolean("interrupted")) log.log("라이브: AI 말이 끊김 (끼어들기 감지)");
             if (sc.optBoolean("interrupted") && player != null) { // 학생이 말을 끊으면 선생님 목소리 멈춤
                 playQ.clear();
-                try { player.pause(); player.flush(); player.play(); written = (player.getPlaybackHeadPosition() & 0xFFFFFFFFL) * 2; } catch (Exception ignored) { }
+                playEndAt = 0; // 시간 기준이라 flush 후에도 '말하는 중'에 갇히지 않음
+                try { player.pause(); player.flush(); player.play(); } catch (Exception ignored) { }
+                playEndAt = 0;
             }
             JSONObject in = sc.optJSONObject("inputTranscription");
             if (in != null) { student.append(in.optString("text")); ui.onPartial("student", student.toString().trim()); }
@@ -345,7 +352,7 @@ public class LiveSession {
         if (!s.isEmpty()) ui.onText("student", s);
     }
 
-    private volatile long written = 0, quietUntil = 0;
+    private volatile long written = 0, quietUntil = 0, playEndAt = 0;
     static final int TAIL_MS = 300;
     private boolean phoneOnly;
     boolean barge() { return prefs.getBoolean("liveBarge", false); }
@@ -356,7 +363,8 @@ public class LiveSession {
     private double noise;
     private long lastVoice;
     private final java.util.ArrayDeque<byte[]> pre = new java.util.ArrayDeque<>();
-    static final double VOICE_MIN = 350;
+    private double peak = 0; private long diagAt = 0;
+    static final double VOICE_MIN = 200;
     static final int END_SILENCE_MS = 700;
 
     private void sendAudio(byte[] pcm) {
@@ -454,10 +462,9 @@ public class LiveSession {
         if (player == null) return System.currentTimeMillis() < quietUntil;
         long now = System.currentTimeMillis();
         if (!playQ.isEmpty()) { quietUntil = now + TAIL_MS; return true; }
-        try {
-            long played = player.getPlaybackHeadPosition() & 0xFFFFFFFFL;
-            if (written / 2 > played + 480) { quietUntil = now + TAIL_MS; return true; }
-        } catch (Exception ignored) { }
+        // 재생 위치(getPlaybackHeadPosition)는 끊기·flush 뒤 0으로 돌아가는 폰이 있어서
+        // '계속 말하는 중'으로 갇혀 마이크가 영영 막히는 문제가 있었음 → 보낸 소리 길이로 끝나는 시각을 계산
+        if (now < playEndAt) { quietUntil = playEndAt + TAIL_MS; return true; }
         return now < quietUntil;
     }
 
@@ -470,7 +477,7 @@ public class LiveSession {
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
                 .setBufferSizeInBytes(Math.max(AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT) * 2, rate)).setTransferMode(AudioTrack.MODE_STREAM).build();
         player.play();
-        written = 0;
+        written = 0; playEndAt = 0;
         playQ.clear();
         final AudioTrack p = player;
         Thread t = new Thread(() -> {
@@ -478,8 +485,14 @@ public class LiveSession {
                 try {
                     byte[] pcm = playQ.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
                     if (pcm == null) continue;
+                    long ms = pcm.length / 48L; // 24kHz·16bit → 1ms = 48바이트
+                    long now = System.currentTimeMillis();
+                    playEndAt = Math.max(now, playEndAt) + ms + 150;
                     p.write(pcm, 0, pcm.length); // 여기서만 기다림 (재생 속도에 맞춰)
                     written += pcm.length;
+                    // write 가 오래 막혔다면 그만큼 끝나는 시각도 현실에 맞춤 (너무 길게 막히지 않게 상한)
+                    long cap = System.currentTimeMillis() + 1500;
+                    if (playEndAt > cap && playQ.isEmpty()) playEndAt = cap;
                 } catch (InterruptedException e) { return; }
                 catch (Exception ignored) { }
             }
