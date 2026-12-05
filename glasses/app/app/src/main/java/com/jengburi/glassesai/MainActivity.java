@@ -50,7 +50,7 @@ public class MainActivity extends Activity implements AppCore.Ui {
     private EditText keyEdit, modelEdit, promptEdit, triggerEdit, playEdit, nextEdit, prevEdit, wakeEdit, uploadUrlEdit, uploadKeyEdit, destEdit, chatEdit;
     private CompoundButton wakeBox, uploadBox, speakerBox, summaryBox, interpMicBox, liveBox, paidBox, suggestBox;
     private CompoundButton voiceBox, mediaBox, followBox, galleryBox, geminiEarBox, glassesMicBox, smartBox, smartFollowBox;
-    private CompoundButton serviceSw, driveSw;
+    private CompoundButton serviceSw, driveSw, liveSw;
     private final List<CompoundButton> checks = new ArrayList<>();
     private Chips langChips, rateChips, gainChips, modeChips, mapChips, camChips, howChips;
     private RadioGroup glassesGroup;
@@ -285,6 +285,24 @@ public class MainActivity extends Activity implements AppCore.Ui {
         videoLabel = (TextView) ((LinearLayout) videoBtn).getChildAt(1);
         videoBtn.setOnClickListener(v -> core.feature("영상"));
         smallCell(g2, "download", T_GREEN, "안경 파일 가져오기", 76).setOnClickListener(v -> core.feature("영상가져오기"));
+
+        // 라이브 대화 (계속 말 주고받기)
+        LinearLayout lv = card(col);
+        LinearLayout lvh = new LinearLayout(this);
+        lvh.setGravity(Gravity.CENTER_VERTICAL);
+        lvh.addView(iconBox("live", T_PINK, 38, 20, 11), new LinearLayout.LayoutParams(dp(38), dp(38)));
+        LinearLayout lvt = new LinearLayout(this);
+        lvt.setOrientation(LinearLayout.VERTICAL);
+        lvt.setPadding(dp(12), 0, dp(8), 0);
+        lvt.addView(text("라이브 대화", 15, TXT, true));
+        lvt.addView(text("버튼 없이 계속 말 주고받기 · 끊고 말해도 돼요", 12, SUB, false));
+        lvh.addView(lvt, new LinearLayout.LayoutParams(0, -2, 1f));
+        liveSw = blueSwitch();
+        liveSw.setContentDescription("라이브 대화");
+        liveSw.setOnClickListener(v -> { saveFields(); core.feature("라이브"); });
+        lvh.addView(liveSw);
+        lv.addView(lvh);
+        lv.addView(hint("XK 안경·USB 카메라는 몇 초마다 앞을 보며 대화해요. S1Pro·M88 은 시작할 때 한 장 찍고 목소리로 대화해요. 끝내려면 안경 버튼이나 \"그만\"."));
 
         // AI 대답
         LinearLayout ac = card(col);
@@ -982,6 +1000,7 @@ public class MainActivity extends Activity implements AppCore.Ui {
             StringBuilder s = new StringBuilder();
             if (core.ble.recording) s.append("영상 녹화 중  ");
             if (core.features.meetingOn) s.append("회의 기록 중  ");
+            if (core.live.running) s.append("라이브 대화 중  ");
             if (core.features.driveOn) s.append("운전 도우미 중  ");
             else if (core.interp.running) s.append(core.interp.listenMode ? "듣기 통역 중  " : "대화 통역 중  ");
             else if (core.busy) s.append("작업 중…  ");
@@ -995,6 +1014,7 @@ public class MainActivity extends Activity implements AppCore.Ui {
             meetLabel.setText(core.features.meetingOn ? "회의 기록 끝내기" : "회의 기록 시작");
             videoLabel.setText(core.ble.recording ? "녹화 끝내기" : "영상 찍기");
             if (driveSw != null && driveSw.isChecked() != core.features.driveOn) driveSw.setChecked(core.features.driveOn);
+            if (liveSw != null && liveSw.isChecked() != core.live.running) liveSw.setChecked(core.live.running);
             if (signalView != null && !RemoteKeys.lastSignal.isEmpty() && RemoteService.running) signalView.setText("들어온 신호: " + RemoteKeys.lastSignal);
             meetBtn.setEnabled(!core.busy || core.features.meetingOn);
             meetBtn.setAlpha(meetBtn.isEnabled() ? 1f : 0.4f);

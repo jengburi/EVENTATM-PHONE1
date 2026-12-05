@@ -155,7 +155,7 @@ public class Gemini {
             ByteArrayOutputStream bo = new ByteArrayOutputStream();
             byte[] buf = new byte[8192]; int n;
             while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-            return textOf(new JSONObject(bo.toString("UTF-8"))).trim();
+            return clean(textOf(new JSONObject(bo.toString("UTF-8"))));
         }
         // 스트리밍: "data: {...}" 줄마다 글자 조각이 옴
         StringBuilder all = new StringBuilder();
@@ -170,7 +170,39 @@ public class Gemini {
                 if (!t.isEmpty()) { all.append(t); sink.onText(t); }
             } catch (Exception ignored) { }
         }
-        return all.toString().trim();
+        return clean(all.toString());
+    }
+
+    // ---- 모델이 생각 과정(요청 정리, 사진 분석, 답변 초안)을 답에 섞어 보낼 때 걸러내기 ----
+    static final java.util.regex.Pattern LEAK = java.util.regex.Pattern.compile(
+            "^[*#\\s]*(오디오 질문|음성 질문|사용자 요청|사용자의 질문|질문 분석|요청 사항|요청 분석|사진 속 내용|사진 분석|이미지 분석|상황 분석|분석:|Audio|User|The user|Thinking|Plan|Analysis|Request)");
+    static final String[] ANSWER_MARK = {"최종 답변:", "최종 답변 :", "답변 작성:", "답변 작성 :", "최종 답:", "답변:", "대답:", "Final answer:", "Answer:", "Response:"};
+
+    public static boolean looksLeak(String t) {
+        t = t.trim();
+        return LEAK.matcher(t).find() || t.contains("답변 작성:") || t.contains("사용자 요청:");
+    }
+
+    /** 생각 과정이 섞였으면 마지막 '답변' 부분만 남기고, 같은 답이 두 번 이어지면 한 번만. */
+    public static String clean(String a) {
+        if (a == null) return "";
+        String t = a.trim();
+        if (!looksLeak(t)) return t;
+        int best = -1, len = 0;
+        for (String m : ANSWER_MARK) { int i = t.lastIndexOf(m); if (i > best) { best = i; len = m.length(); } }
+        if (best >= 0) t = t.substring(best + len).trim();
+        else {
+            String[] paras = t.split("\n\\s*\n");
+            t = paras[paras.length - 1].trim();
+        }
+        t = t.replaceAll("^[*\"“ ]+|[*\"” ]+$", "").trim();
+        // 초안 + 최종본이 붙어 온 경우: 첫머리가 뒤에서 다시 시작되면 뒷부분(최종본)만
+        if (t.length() > 40) {
+            String head = t.substring(0, Math.min(8, t.length()));
+            int k = t.indexOf(head, 1);
+            if (k > t.length() * 0.3) t = t.substring(k).trim();
+        }
+        return t;
     }
 
     static String textOf(JSONObject resp) throws Exception {

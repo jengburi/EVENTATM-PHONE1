@@ -1,0 +1,325 @@
+package com.jengburi.glassesai;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioRecord;
+import android.media.AudioTrack;
+import android.media.MediaRecorder;
+import android.util.Base64;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.WebSocket;
+import okhttp3.WebSocketListener;
+import okio.ByteString;
+
+/**
+ * 안경 라이브 대화: 마이크 소리를 Gemini Live 로 계속 보내고 AI 가 목소리로 바로 대답한다.
+ * 화면: USB 카메라는 3초마다, XK 안경은 6초마다 한 장. S1Pro/M88 은 시작할 때 한 장만
+ * (사진을 받으려면 휴대폰 와이파이를 안경으로 바꿔야 해서 대화 중에는 못 찍음).
+ */
+public class GlassesLive {
+    static final String WS = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+
+    private final AppCore core;
+    public volatile boolean running;
+    private volatile WebSocket ws;
+    private volatile boolean ready, closed;
+    private AudioTrack player;
+    private boolean audioOut;
+    private final StringBuilder ai = new StringBuilder(), me = new StringBuilder();
+    private final StringBuilder talk = new StringBuilder();
+    private volatile byte[] firstPhoto;
+
+    GlassesLive(AppCore core) { this.core = core; }
+
+    public void toggle() { if (running) stop(); else start(); }
+
+    public void stop() {
+        running = false;
+        core.log("라이브 대화 끝");
+    }
+
+    public void start() {
+        if (running) return;
+        if (core.key().isEmpty()) { core.say("먼저 키를 넣어 주세요"); return; }
+        running = true;
+        new Thread(this::run).start();
+    }
+
+    String findModel() {
+        String saved = core.prefs.getString("liveModel", "");
+        if (!saved.isEmpty()) return saved;
+        try {
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                    "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200").openConnection();
+            c.setRequestProperty("x-goog-api-key", core.key());
+            java.io.InputStream in = c.getInputStream();
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[8192]; int n;
+            while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+            JSONArray arr = new JSONObject(bo.toString("UTF-8")).getJSONArray("models");
+            String audio = null, text = null;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject m = arr.getJSONObject(i);
+                String name = m.optString("name").replace("models/", "");
+                if (!String.valueOf(m.optJSONArray("supportedGenerationMethods")).contains("bidiGenerateContent")) continue;
+                if (!name.contains("gemini")) continue;
+                if (name.contains("audio")) { if (audio == null || name.compareTo(audio) > 0) audio = name; }
+                else if (text == null || name.compareTo(text) > 0) text = name;
+            }
+            String pick = audio != null ? audio : text;
+            core.log("라이브 모델: " + pick);
+            return pick;
+        } catch (Exception e) {
+            core.log("라이브 모델 찾기 실패: " + e.getMessage());
+            return null;
+        }
+    }
+
+    String system(boolean frames) {
+        return "너는 스마트 안경 속 다정한 AI 비서 '쟁부리'야. 한국어로, 친구처럼 짧게(1~3문장) 말해.\n"
+                + (frames ? "안경 카메라로 본 앞쪽 화면이 몇 초마다 들어와. 무엇이 보이냐고 물으면 가장 최근 화면을 보고 대답해.\n"
+                          : "대화를 시작할 때 안경으로 찍은 사진이 한 장 들어와. 그 뒤에는 화면이 새로 오지 않으니, 지금 보이는 걸 다시 물으면 '안경 버튼으로 찍고 설명을 써 주세요'라고 알려 줘.\n")
+                + "생각 과정이나 계획은 말하지 말고 바로 대답만 해. 사용자가 '그만', '끝' 이라고 하면 '네, 마칠게요'라고만 해.";
+    }
+
+    /** 대화 중 화면을 어디서 받나: 0=없음, 1=USB 카메라, 2=XK 안경 */
+    private int frameSource() {
+        if (core.usbMode()) return 1;
+        if (core.ble.aix && core.ble.isConnected()) return 2;
+        return 0;
+    }
+
+    @SuppressLint("MissingPermission")
+    private void run() {
+        core.setBusy(true);
+        core.wakeWord.pauseNow();
+        AudioManager am = (AudioManager) core.ctx.getSystemService(Context.AUDIO_SERVICE);
+        AudioRecord rec = null;
+        boolean sco = false;
+        Thread frameThread = null;
+        int reconnects = 0;
+        talk.setLength(0);
+        try {
+            try { if (!core.ble.isConnected() && !core.usbMode()) core.ble.connect(); } catch (Exception e) { core.log("안경 연결 안 됨: " + e.getMessage()); }
+            int src = frameSource();
+            if (src == 0 && core.ble.isConnected()) {
+                core.answer("라이브 준비 중… 먼저 앞을 한 장 찍을게요");
+                try {
+                    firstPhoto = core.capturePhotoPublic();
+                    core.wifi.waitForInternet(25);
+                } catch (Exception e) { core.log("시작 사진 실패 (목소리로만 대화해요): " + e.getMessage()); firstPhoto = null; }
+            }
+            if (!running) return;
+            String model = findModel();
+            if (model == null) { core.answer("라이브 모델을 찾지 못했어요 (키를 확인해 주세요)"); core.say("라이브 모델을 찾지 못했어요"); return; }
+            audioOut = model.contains("audio");
+            if (audioOut) startPlayer();
+            sco = core.prefs.getBoolean("glassesMic", true) && AudioQ.useGlassesMic(am, core::log);
+            int rate = 16000, frame = rate / 10;
+            int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            rec = new AudioRecord(sco ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2));
+            core.log("라이브 마이크: " + (sco ? "안경" : "휴대폰"));
+            rec.startRecording();
+            short[] buf = new short[frame];
+            while (running) {
+                if (!connect(model, system(src != 0))) {
+                    if (reconnects == 0) { core.prefs.edit().remove("liveModel").apply(); core.answer("라이브 연결 실패, 잠시 뒤 다시 눌러 주세요"); break; }
+                    if (++reconnects > 5) { core.answer("라이브 연결이 계속 끊겨요. 잠시 뒤 다시 시작해 주세요"); break; }
+                    Thread.sleep(1500);
+                    continue;
+                }
+                core.prefs.edit().putString("liveModel", model).apply();
+                if (reconnects == 0) {
+                    show("라이브 대화 중이에요. 편하게 말 걸어 보세요 (끝내려면 안경 버튼)");
+                    byte[] p = firstPhoto;
+                    if (p != null) sendImage(p);
+                    if (src != 0 && frameThread == null) {
+                        final int s = src;
+                        frameThread = new Thread(() -> frameLoop(s));
+                        frameThread.start();
+                    }
+                }
+                while (running && !closed) {
+                    int n = rec.read(buf, 0, frame);
+                    if (n <= 0) continue;
+                    byte[] pcm = AudioQ.toBytes(buf, n);
+                    if (aiSpeaking()) java.util.Arrays.fill(pcm, (byte) 0); // AI 목소리를 다시 듣지 않게
+                    ws.send(new JSONObject().put("realtimeInput", new JSONObject().put("audio", new JSONObject()
+                            .put("data", Base64.encodeToString(pcm, Base64.NO_WRAP)).put("mimeType", "audio/pcm;rate=16000"))).toString());
+                }
+                try { ws.close(1000, "bye"); } catch (Exception ignored) { }
+                if (!running) break;
+                reconnects++;
+                core.log("라이브 연결이 끊겨서 다시 연결할게요 (" + reconnects + ")");
+                if (reconnects > 5) { core.answer("라이브 연결이 계속 끊겨요. 잠시 뒤 다시 시작해 주세요"); break; }
+            }
+        } catch (Exception e) {
+            core.log("라이브 오류: " + e.getMessage());
+            core.answer("라이브 오류: " + e.getMessage());
+        } finally {
+            running = false;
+            if (rec != null) { try { rec.stop(); } catch (Exception ignored) { } rec.release(); }
+            if (sco) AudioQ.releaseGlassesMic(am);
+            try { if (ws != null) ws.close(1000, "bye"); } catch (Exception ignored) { }
+            if (player != null) { try { player.stop(); player.release(); } catch (Exception ignored) { } player = null; }
+            firstPhoto = null;
+            core.setBusy(false);
+        }
+    }
+
+    private void frameLoop(int src) {
+        long gap = src == 1 ? 3000 : 6000;
+        while (running) {
+            try {
+                if (!closed && ready) {
+                    byte[] jpg = src == 1 ? UsbCam.capture(core.ctx, s -> { }) : core.ble.aixCapture();
+                    if (jpg != null && running) sendImage(jpg);
+                }
+            } catch (Exception e) { core.log("라이브 화면 받기 실패: " + e.getMessage()); }
+            try { Thread.sleep(gap); } catch (InterruptedException ignored) { }
+        }
+    }
+
+    private void sendImage(byte[] jpg) {
+        try {
+            WebSocket w = ws;
+            if (w != null) w.send(new JSONObject().put("realtimeInput", new JSONObject().put("video", new JSONObject()
+                    .put("data", Base64.encodeToString(jpg, Base64.NO_WRAP)).put("mimeType", "image/jpeg"))).toString());
+        } catch (Exception ignored) { }
+    }
+
+    private boolean connect(String model, String sys) throws InterruptedException {
+        ready = false; closed = false;
+        CountDownLatch setup = new CountDownLatch(1);
+        final String[] err = {null};
+        OkHttpClient client = new OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build();
+        Request req = new Request.Builder().url(WS).header("x-goog-api-key", core.key()).build();
+        ws = client.newWebSocket(req, new WebSocketListener() {
+            @Override public void onOpen(WebSocket w, Response r) {
+                try {
+                    JSONObject s = new JSONObject()
+                            .put("model", "models/" + model)
+                            .put("generationConfig", new JSONObject().put("responseModalities", new JSONArray().put(audioOut ? "AUDIO" : "TEXT")))
+                            .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sys))))
+                            .put("inputAudioTranscription", new JSONObject())
+                            .put("contextWindowCompression", new JSONObject().put("slidingWindow", new JSONObject()));
+                    if (audioOut) s.put("outputAudioTranscription", new JSONObject());
+                    w.send(new JSONObject().put("setup", s).toString());
+                } catch (Exception e) { err[0] = e.getMessage(); setup.countDown(); }
+            }
+            @Override public void onMessage(WebSocket w, String text) { handle(text, setup); }
+            @Override public void onMessage(WebSocket w, ByteString bytes) { handle(bytes.utf8(), setup); }
+            @Override public void onFailure(WebSocket w, Throwable t, Response r) {
+                err[0] = t.getMessage() + (r != null ? " (" + r.code() + ")" : "");
+                closed = true; setup.countDown();
+            }
+            @Override public void onClosed(WebSocket w, int code, String reason) {
+                if (!ready) err[0] = "연결 닫힘 " + code + " " + reason;
+                closed = true; setup.countDown();
+            }
+        });
+        setup.await(15, TimeUnit.SECONDS);
+        if (!ready) { core.log("라이브 연결 실패: " + err[0]); try { ws.cancel(); } catch (Exception ignored) { } return false; }
+        core.log("라이브 연결됨 (" + model + ")");
+        return true;
+    }
+
+    private void handle(String text, CountDownLatch setup) {
+        try {
+            JSONObject j = new JSONObject(text);
+            if (j.has("setupComplete")) { ready = true; setup.countDown(); return; }
+            if (j.has("error")) { core.log("라이브 오류: " + j.optJSONObject("error")); return; }
+            if (j.has("goAway")) { core.log("라이브 서버가 곧 연결을 끊는대요, 자동으로 다시 연결해요"); return; }
+            JSONObject sc = j.optJSONObject("serverContent");
+            if (sc == null) return;
+            if (sc.optBoolean("interrupted") && player != null) { // 사용자가 말을 끊으면 AI 목소리 멈춤
+                try { player.pause(); player.flush(); player.play(); written = (player.getPlaybackHeadPosition() & 0xFFFFFFFFL) * 2; } catch (Exception ignored) { }
+            }
+            JSONObject in = sc.optJSONObject("inputTranscription");
+            if (in != null) me.append(in.optString("text"));
+            JSONObject turn = sc.optJSONObject("modelTurn");
+            if (turn != null) {
+                flushMe();
+                JSONArray parts = turn.optJSONArray("parts");
+                if (parts != null) for (int i = 0; i < parts.length(); i++) {
+                    JSONObject p = parts.getJSONObject(i);
+                    if (p.optBoolean("thought", false)) continue;
+                    String t = p.optString("text", "");
+                    if (!t.isEmpty() && !audioOut) ai.append(t);
+                    JSONObject inline = p.optJSONObject("inlineData");
+                    if (inline != null && player != null) {
+                        byte[] pcm = Base64.decode(inline.optString("data"), Base64.DEFAULT);
+                        player.write(pcm, 0, pcm.length);
+                        written += pcm.length;
+                    }
+                }
+            }
+            JSONObject out = sc.optJSONObject("outputTranscription");
+            if (out != null) ai.append(out.optString("text"));
+            if (sc.optBoolean("turnComplete") || sc.optBoolean("generationComplete")) {
+                flushMe();
+                String t = ai.toString().trim();
+                ai.setLength(0);
+                if (!t.isEmpty()) {
+                    if (!audioOut) core.speakQueued(t, java.util.Locale.KOREAN); // 글자로만 오는 모델은 휴대폰 목소리로 읽기
+                    show("AI: " + t);
+                }
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private void flushMe() {
+        String s = me.toString().trim();
+        me.setLength(0);
+        if (s.isEmpty()) return;
+        show("나: " + s);
+        String n = s.replace(" ", "");
+        if (n.equals("그만") || n.equals("끝") || n.contains("라이브끝") || n.contains("대화끝")) running = false;
+    }
+
+    /** 대답 칸에 최근 대화를 보여 줌 */
+    private synchronized void show(String line) {
+        talk.append(line).append('\n');
+        if (talk.length() > 1500) talk.delete(0, talk.length() - 1500);
+        core.answer("[라이브]\n" + talk.toString().trim());
+    }
+
+    private long written = 0, quietUntil = 0;
+
+    /** AI 목소리(또는 휴대폰 TTS)가 아직 나오는 중이면 true (끝난 뒤 0.6초까지) */
+    boolean aiSpeaking() {
+        if (core.isSpeaking()) { quietUntil = System.currentTimeMillis() + 600; return true; }
+        if (player == null) return System.currentTimeMillis() < quietUntil;
+        long now = System.currentTimeMillis();
+        try {
+            long played = player.getPlaybackHeadPosition() & 0xFFFFFFFFL;
+            if (written / 2 > played + 480) { quietUntil = now + 600; return true; }
+        } catch (Exception ignored) { }
+        return now < quietUntil;
+    }
+
+    private void startPlayer() {
+        int rate = 24000;
+        player = new AudioTrack.Builder()
+                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                .setBufferSizeInBytes(rate * 2 * 2).setTransferMode(AudioTrack.MODE_STREAM).build();
+        player.play();
+        written = 0;
+    }
+}

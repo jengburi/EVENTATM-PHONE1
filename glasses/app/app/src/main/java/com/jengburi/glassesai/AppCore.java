@@ -82,6 +82,7 @@ public class AppCore {
         ble.preferredAddress = prefs.getString("glassesAddr", "");
         wakeWord = new WakeWord(this);
         features = new Features(this);
+        live = new GlassesLive(this);
         // 예전 버전의 '직접 입력'(5번) 선택 유지
         int mv = prefs.getInt("modeVer", 1), cm = prefs.getInt("mode", 0);
         if ((mv < 2 && cm == 5) || (mv == 2 && cm == 10)) prefs.edit().putInt("mode", MODE_NAMES.length - 1).apply();
@@ -89,6 +90,7 @@ public class AppCore {
     }
 
     public final Features features;
+    public final GlassesLive live;
 
     public final WakeWord wakeWord;
     /** 지금 마이크 소리 크기 (화면 표시용) */
@@ -332,7 +334,7 @@ public class AppCore {
 
     /** "번역", "1", "다시듣기", "말로만" 같은 이름을 동작 번호로. */
     /** 버튼·화면 카드로 바로 실행하는 재미 기능 */
-    public static final String[] FEATURE_KEYS = {"주차", "내차", "위치", "일기", "팩트", "회의", "길안내", "영상가져오기", "영상", "사진만", "운전"};
+    public static final String[] FEATURE_KEYS = {"주차", "내차", "위치", "일기", "팩트", "회의", "길안내", "영상가져오기", "영상", "사진만", "운전", "라이브"};
 
     static int parseAction(String s) {
         s = s.trim();
@@ -391,6 +393,7 @@ public class AppCore {
 
     /** 버튼에 따라 알맞은 동작 실행. */
     public void action(String source, int act) {
+        if (live.running) { live.stop(); return; }
         if (features.meetingOn) { features.stopMeeting(); return; }
         if (interp.running) { interp.stop(); return; }
         if (act <= -100) { feature(FEATURE_KEYS[-100 - act]); return; }
@@ -419,6 +422,7 @@ public class AppCore {
             case "영상가져오기": runTask("영상 가져오기", features::fetchVideo, false); break;
             case "사진만": runTask("사진 찍기", features::photoOnly, false); break;
             case "운전": if (features.driveOn) features.stopDrive(); else features.startDrive(); break;
+            case "라이브": live.toggle(); break;
         }
     }
 
@@ -652,12 +656,18 @@ public class AppCore {
     /** 대답이 만들어지는 대로 문장 단위로 바로 읽어 주는 장치. [사진] 같은 신호는 읽지 않음. */
     class StreamSpeaker implements Gemini.TextSink {
         final StringBuilder buf = new StringBuilder();
-        boolean decided, tag; int spoken;
+        boolean decided, tag, leak; int spoken;
         @Override public void onText(String d) {
             buf.append(d);
-            if (!decided) {
+            if (leak) return; // 생각 과정이 섞여 나오면 끝까지 받은 뒤 답만 읽기
+            if (!decided || spoken == 0) {
                 String t = buf.toString().trim();
                 if (t.isEmpty()) return;
+                if (t.length() < 12 && !t.contains("\n")) return;
+                if (Gemini.looksLeak(t)) { leak = true; return; }
+            }
+            if (!decided) {
+                String t = buf.toString().trim();
                 if (t.startsWith("[") || t.startsWith("STOP") || t.startsWith("none")) {
                     if (t.contains("]") || t.length() > 24) { decided = true; tag = isTag(t); } else return;
                 } else decided = true;
@@ -665,6 +675,11 @@ public class AppCore {
             if (!tag) flush(false);
         }
         void finish() {
+            if (leak) {
+                String a = Gemini.clean(buf.toString());
+                if (!isTag(a)) speakQueued(a.replaceAll("\\[[^\\]]*\\]", "").trim(), Locale.KOREAN);
+                return;
+            }
             if (!decided) { decided = true; tag = isTag(buf.toString().trim()); }
             if (!tag) flush(true);
         }
