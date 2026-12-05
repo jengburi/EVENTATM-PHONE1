@@ -773,11 +773,22 @@ public class MainActivity extends Activity implements AppCore.Ui {
         stepRow(su, 3, "안경 대기 켜기", () -> { if (!GlassesService.running) toggleService(); else toast("이미 대기 중이에요"); });
 
         // 안경
-        LinearLayout s2 = fold(col, "glasses", T_BLUE, "사용할 안경", "자동 (S1Pro / M88)", false);
-        s2.addView(hint("페어링된 S1Pro / M88 중에서 고르세요."));
+        LinearLayout s2 = fold(col, "glasses", T_BLUE, "사용할 안경", "자동 (S1Pro / M88 / XK)", false);
+        s2.addView(hint("페어링된 S1Pro / M88 중에서 고르세요. XK two mini 는 아래 '주변 XK 안경 찾기'로 찾아요."));
         glassesGroup = new RadioGroup(this);
         s2.addView(glassesGroup);
         softBtn(s2, "목록 새로고침").setOnClickListener(v -> refreshGlasses());
+        softBtn(s2, "주변 XK 안경 찾기").setOnClickListener(v -> {
+            toast("주변 안경 찾는 중… (안경을 켜 두세요)");
+            new Thread(() -> {
+                java.util.List<String[]> l = core.ble.scanXk(8);
+                runOnUiThread(() -> {
+                    scanned.clear(); scanned.addAll(l);
+                    refreshGlasses();
+                    toast(l.isEmpty() ? "XK 안경을 찾지 못했어요. 안경을 켜고 원래 앱(AIXcore) 연결은 끊어 주세요" : "XK 안경 " + l.size() + "개 찾음 → 골라 주세요");
+                });
+            }).start();
+        });
         softBtn(s2, "화면 꺼져도 지도 바로 열기 (다른 앱 위에 표시 허용)").setOnClickListener(v -> askOverlay());
 
         // 자주 바꾸는 스위치
@@ -1049,21 +1060,27 @@ public class MainActivity extends Activity implements AppCore.Ui {
                 .apply();
     }
 
+    private final java.util.List<String[]> scanned = new java.util.ArrayList<>();
     private void refreshGlasses() {
         glassesGroup.setOnCheckedChangeListener(null);
         glassesGroup.removeAllViews();
         glassesList.clear();
-        glassesList.add(new String[]{"자동 (S1Pro / M88 이름으로 찾기)", ""});
+        glassesList.add(new String[]{"자동 (S1Pro / M88 / XK 이름으로 찾기)", ""});
+        java.util.Set<String> have = new java.util.HashSet<>();
         for (String[] g : core.ble.bondedList()) {
             String n = g[0].toUpperCase().replace(" ", "");
-            if (n.contains("S1PRO") || n.contains("M88")) glassesList.add(g);
+            if (n.contains("S1PRO") || n.contains("M88") || n.contains("XKTWO")) { glassesList.add(g); have.add(g[1]); }
         }
+        for (String[] g : scanned) if (have.add(g[1])) glassesList.add(g);
         String cur = core.prefs.getString("glassesAddr", "");
+        // 지금 고른 XK 안경이 목록에 없으면(페어링 안 함) 이름으로 남겨 둠
+        if (!cur.isEmpty() && !have.contains(cur)) glassesList.add(new String[]{core.prefs.getString("glassesName", "고른 안경"), cur});
         for (int i = 0; i < glassesList.size(); i++) {
             RadioButton rb = new RadioButton(this);
             rb.setId(4000 + i);
             String[] g = glassesList.get(i);
-            rb.setText(g[1].isEmpty() ? g[0] : g[0] + "  (" + g[1] + ")");
+            // 방송 화면에 나가도 되게 블루투스 주소는 가림
+            rb.setText(g[1].isEmpty() ? g[0] : g[0] + "  (··" + (g[1].length() > 2 ? g[1].substring(g[1].length() - 2) : "") + ")");
             rb.setTextColor(TXT);
             rb.setButtonTintList(ColorStateList.valueOf(ACC));
             rb.setPadding(dp(4), dp(8), 0, dp(8));

@@ -101,6 +101,9 @@ public class GlassesBle {
         for (BluetoothDevice d : ad.getBondedDevices()) {
             if (!pref.isEmpty() && pref.equalsIgnoreCase(d.getAddress())) { dev = d; break; }
         }
+        // XK 처럼 휴대폰 블루투스 설정에 페어링하지 않는 안경: 주소로 바로 연결
+        if (dev == null && !pref.isEmpty() && BluetoothAdapter.checkBluetoothAddress(pref.toUpperCase())) dev = ad.getRemoteDevice(pref.toUpperCase());
+        boolean auto = pref.isEmpty();
         if (dev == null) {
             for (BluetoothDevice d : ad.getBondedDevices()) {
                 String n = d.getName() == null ? "" : d.getName().toUpperCase().replace(" ", "");
@@ -108,7 +111,64 @@ public class GlassesBle {
                 if (dev != null) break;
             }
         }
-        if (dev == null) throw new Exception("연결할 안경을 찾지 못했어요. 앱의 '안경 고르기'에서 안경을 선택해 주세요");
+        if (dev == null) dev = firstXk(ad);
+        if (dev == null) throw new Exception("연결할 안경을 찾지 못했어요. 설정 → 사용할 안경에서 안경을 골라 주세요");
+        try {
+            connectTo(dev);
+        } catch (Exception e) {
+            // 자동일 때: 페어링된 S1Pro/M88 이 꺼져 있으면 주변 XK 안경으로 한 번 더
+            if (!auto) throw e;
+            BluetoothDevice x = firstXk(ad);
+            if (x == null || x.getAddress().equals(dev.getAddress())) throw e;
+            connectTo(x);
+        }
+    }
+
+    private BluetoothDevice firstXk(BluetoothAdapter ad) {
+        java.util.List<String[]> l = scanXk(5);
+        return l.isEmpty() ? null : ad.getRemoteDevice(l.get(0)[1]);
+    }
+
+    /** 주변 XK two mini 안경 찾기 (이름 또는 서비스 UUID). 결과: (이름, 주소) */
+    public java.util.List<String[]> scanXk(int sec) {
+        java.util.List<String[]> out = new java.util.ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        try {
+            BluetoothManager bm = (BluetoothManager) ctx.getSystemService(Context.BLUETOOTH_SERVICE);
+            android.bluetooth.le.BluetoothLeScanner sc = bm.getAdapter().getBluetoothLeScanner();
+            if (sc == null) return out;
+            android.bluetooth.le.ScanCallback cb = new android.bluetooth.le.ScanCallback() {
+                @Override public void onScanResult(int type, android.bluetooth.le.ScanResult r) {
+                    try {
+                        String name = r.getDevice().getName();
+                        android.bluetooth.le.ScanRecord rec = r.getScanRecord();
+                        if (name == null && rec != null) name = rec.getDeviceName();
+                        boolean byUuid = false;
+                        if (rec != null && rec.getServiceUuids() != null)
+                            for (android.os.ParcelUuid u : rec.getServiceUuids()) if (AIX_SERVICE.equals(u.getUuid())) byUuid = true;
+                        String n = name == null ? "" : name.toUpperCase().replace(" ", "");
+                        if (!byUuid && !n.contains("XKTWO")) return;
+                        synchronized (out) {
+                            if (seen.add(r.getDevice().getAddress()))
+                                out.add(new String[]{name == null ? "XK 안경" : name, r.getDevice().getAddress()});
+                        }
+                    } catch (Exception ignored) { }
+                }
+            };
+            android.bluetooth.le.ScanSettings st = new android.bluetooth.le.ScanSettings.Builder()
+                    .setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY).build();
+            sc.startScan(null, st, cb);
+            long end = System.currentTimeMillis() + sec * 1000L;
+            while (System.currentTimeMillis() < end) {
+                Thread.sleep(250);
+                synchronized (out) { if (!out.isEmpty() && System.currentTimeMillis() > end - sec * 500L) break; }
+            }
+            sc.stopScan(cb);
+        } catch (Exception e) { log.log("주변 안경 찾기 실패: " + e.getMessage()); }
+        return out;
+    }
+
+    private void connectTo(BluetoothDevice dev) throws Exception {
         log.log("안경 연결 중: " + dev.getName());
         if (gatt != null) { try { gatt.close(); } catch (Exception ignored) { } gatt = null; }
         gattEvents.clear();

@@ -191,7 +191,7 @@ public class AppCore {
         prefs.edit().putString("glassesAddr", addr).putString("glassesName", name).apply();
         ble.preferredAddress = addr;
         ble.close();
-        log("사용할 안경: " + (addr.isEmpty() ? "자동 (S1Pro / M88)" : name));
+        log("사용할 안경: " + (addr.isEmpty() ? "자동" : name));
     }
 
     public final Interpreter interp;
