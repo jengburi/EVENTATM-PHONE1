@@ -168,6 +168,9 @@ public class LiveSession {
             gain = voip ? 1f : AudioQ.gain(ctx);
             autoGain = voip; env = 300; zeroSince = 0; zeroWarned = false; srcTry = voip ? 0 : SRC_ORDER.length - 1;
             localVad = prefs.getBoolean("liveLocalVad", true);
+            int sens = Math.max(0, Math.min(2, prefs.getInt("liveSens", 1)));
+            voiceMin = SENS_MIN[sens];
+            log.log("🎤 주변 소음 설정: " + SENS_NAMES[sens] + " (소리 " + (int) voiceMin + " 넘으면 말로 인식)");
             talking = false; noise = 0; voicedRun = 0; pre.clear(); // 휴대폰·블루투스 마이크는 키우지 않음 (키우면 AI 목소리까지 크게 들어감)
             while (running) {
                 if (!connect(model, sys)) {
@@ -252,7 +255,7 @@ public class LiveSession {
                     // (휴대폰이 말소리를 못 알아채도 서버 판단은 그대로라 못 듣는 일은 없음)
                     boolean muted = aiSpeaking() && loud < 4;
                     if (!muted) noise = noise <= 0 ? level : (level < noise ? noise * 0.9 + level * 0.1 : noise * 0.998 + level * 0.002);
-                    boolean voiced = !muted && level > Math.max(noise * 2.0, VOICE_MIN);
+                    boolean voiced = !muted && level > Math.max(noise * 2.0, voiceMin);
                     long now = System.currentTimeMillis();
                     if (!muted) peak = Math.max(peak, level);
                     if (now - diagAt >= 10000) { // 10초마다 소리 크기 기록 (감도 맞추기용)
@@ -260,7 +263,7 @@ public class LiveSession {
                         diagAt = now; peak = 0;
                     }
                     if (!talking) {
-                        if (voiced && ++voicedRun >= 2) { talking = true; lastVoice = now; voicedTotal = 2; log.log("🎤 말 시작 (소리 " + (int) level + " / 기준 " + (int) Math.max(noise * 2.0, VOICE_MIN) + ")"); }
+                        if (voiced && ++voicedRun >= 2) { talking = true; lastVoice = now; voicedTotal = 2; log.log("🎤 말 시작 (소리 " + (int) level + " / 기준 " + (int) Math.max(noise * 2.0, voiceMin) + ")"); }
                         else if (!voiced) voicedRun = 0;
                     } else {
                         if (voiced) lastVoice = now;
@@ -407,6 +410,10 @@ public class LiveSession {
     private final java.util.ArrayDeque<byte[]> pre = new java.util.ArrayDeque<>();
     private double peak = 0; private long diagAt = 0; private int voicedTotal = 0;
     static final double VOICE_MIN = 1500; // 화면 막대 3칸 이상 = 사람 말 (1~2칸은 주변 소음)
+    // 설정 '주변 소음': 조용한 곳 / 보통 / 시끄러운 곳 → 말로 치는 소리 크기 기준
+    public static final String[] SENS_NAMES = {"조용한 곳", "보통", "시끄러운 곳"};
+    static final double[] SENS_MIN = {800, VOICE_MIN, 2600};
+    private double voiceMin = VOICE_MIN;
     static final int END_SILENCE_MS = 700;
 
     private void sendAudio(byte[] pcm) {

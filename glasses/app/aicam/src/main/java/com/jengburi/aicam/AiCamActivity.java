@@ -642,6 +642,9 @@ public class AiCamActivity extends Activity {
         sw(lm, "라이브는 휴대폰 마이크만 쓰기 (끄면 위 마이크 설정을 따라요)", "livePhoneMic", true);
         sw(lm, "말 끝나면 바로 대답 (휴대폰이 말 끝을 판단, 끄면 구글 서버가 판단)", "liveLocalVad", true);
         sw(lm, "AI가 말할 때 끊고 말하기 (스피커 소리를 내 말로 착각하면 꺼 두세요)", "liveBarge", false);
+        lm.addView(label("주변 소음 (내 말을 알아듣는 기준)"));
+        chips(lm, LiveSession.SENS_NAMES, 3, prefs.getInt("liveSens", 1), i -> { prefs.edit().putInt("liveSens", i).apply(); toast("주변 소음: " + LiveSession.SENS_NAMES[i] + " (다음 라이브부터)"); });
+        lm.addView(label("조용한 곳: 작게 말해도 알아들어요 · 시끄러운 곳: 막대가 더 많이 올라가야 말로 쳐요 (TV·사람 소리 무시)"));
         smallBtn(row(lm), "다시 고르기").setOnClickListener(v -> {
             LiveSession.resetModel(prefs);
             lmName.setText(LiveSession.currentModel(this, prefs));
