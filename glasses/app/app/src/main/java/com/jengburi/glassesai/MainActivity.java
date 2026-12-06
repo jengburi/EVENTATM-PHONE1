@@ -351,6 +351,9 @@ public class MainActivity extends Activity implements AppCore.Ui {
         catch (Exception e) { toast("인터넷 브라우저를 열지 못했어요"); }
     }
 
+    /** 모드 이름 → 번호 */
+    private static int mi(String name) { return java.util.Arrays.asList(AppCore.MODE_NAMES).indexOf(name); }
+
     // ============================ 기능 ============================
     private void buildFeatures(LinearLayout col) {
         header(col, "기능", "말로 부르거나 눌러서 써요", false, false);
@@ -368,6 +371,20 @@ public class MainActivity extends Activity implements AppCore.Ui {
         feat(r3, "check", T_TEAL, "팩트 체크", () -> core.feature("팩트"));
         feat(r3, "pencil", T_ORANGE, "문제 풀이", () -> core.trigger("기능 카드", 2));
         feat(r3, "menu", T_PINK, "메뉴판 번역", () -> core.trigger("기능 카드", 1));
+
+        col.addView(groupTitle("생활 · 돌아다니며 써요"));
+        LinearLayout r7 = gridRow(col);
+        feat(r7, "map", T_BLUE, "여행 가이드", () -> core.trigger("기능 카드", mi("여행 가이드")));
+        feat(r7, "leaf", T_GREEN, "자연 도감", () -> core.trigger("기능 카드", mi("자연 도감")));
+        feat(r7, "tag", T_ORANGE, "장보기 성분", () -> core.trigger("기능 카드", mi("장보기 성분")));
+        LinearLayout r8 = gridRow(col);
+        feat(r8, "book", T_PINK, "읽어 주기", () -> core.trigger("기능 카드", mi("읽어 주기")));
+        feat(r8, "pencil", T_TEAL, "영수증 가계부", () -> core.trigger("기능 카드", mi("영수증 가계부")));
+        feat(r8, "microscope", T_PURPLE, "고장 도우미", () -> core.trigger("기능 카드", mi("고장 도우미")));
+        LinearLayout r9 = gridRow(col);
+        feat(r9, "eye", T_BLUE, "눈 대신 보기", () -> core.trigger("기능 카드", mi("눈 대신 보기")));
+        feat(r9, "sparkle", T_ORANGE, "보물찾기 게임", () -> core.trigger("기능 카드", mi("보물찾기 게임")));
+        feat(r9, "chat", T_GREEN, "라이브 대화", () -> core.feature("라이브"));
 
         col.addView(groupTitle("이동"));
         LinearLayout r4 = gridRow(col);
