@@ -90,7 +90,7 @@ public class AiCamActivity extends Activity {
     private volatile boolean autoShoot;
     private int clips = 0;
     static final int[] CLIP_SEC = {5, 7, 10, 15};
-    private EditText keyEdit, modelEdit, claudeKeyEdit, claudeModelEdit;
+    private EditText keyEdit, modelEdit, claudeKeyEdit, claudeModelEdit, kakaoEdit;
     private TextView claudeStatus;
     private final StringBuilder logBuf = new StringBuilder();
     private final List<TextView> modeChips = new ArrayList<>();
@@ -770,6 +770,21 @@ public class AiCamActivity extends Activity {
         claudeModelEdit.setText(prefs.getString("claudeModel", ""));
         cf.addView(text("claude-opus-5-5 (기본) · claude-sonnet-5-5 · claude-haiku-5-5 (가장 빠르고 저렴)", 12, SUB, false));
         updateClaude();
+        LinearLayout kf = fold(st, "map", T_GREEN, "카카오 API 키", "전화 예약의 '근처 가게 찾기'에 써요", false);
+        kf.addView(text("developers.kakao.com → 내 애플리케이션 → 앱 키의 'REST API 키'를 넣어 주세요. 카카오맵 사용 설정을 켜야 해요. 이 기기에만 저장돼요.", 12, SUB, false));
+        kakaoEdit = edit(kf);
+        kakaoEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        kakaoEdit.setText(prefs.getString("kakaoKey", ""));
+        LinearLayout kr = row(kf);
+        smallBtn(kr, "붙여넣기").setOnClickListener(v -> {
+            android.content.ClipboardManager cb = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cb.hasPrimaryClip() && cb.getPrimaryClip().getItemCount() > 0) kakaoEdit.setText(String.valueOf(cb.getPrimaryClip().getItemAt(0).coerceToText(this)).trim());
+        });
+        smallBtn(kr, "저장").setOnClickListener(v -> { saveKey(); toast("저장했어요"); });
+        smallBtn(kr, "테스트").setOnClickListener(v -> { saveKey(); new Thread(() -> {
+            try { int n = Kakao.search(prefs.getString("kakaoKey", ""), "서울역", null, null).size(); runOnUiThread(() -> toast("카카오 키 정상 (검색 " + n + "건)")); }
+            catch (Exception e) { runOnUiThread(() -> toast(e.getMessage())); }
+        }).start(); });
         LinearLayout lg = fold(st, "meeting", T_ORANGE, "진행 기록", "문제 생기면 캡처", false);
         logView = text("", 12, SUB, false);
         logView.setTextIsSelectable(true);
@@ -1596,6 +1611,7 @@ public class AiCamActivity extends Activity {
             if (fields[i][0].equals("phone") || fields[i][0].equals("callback")) ed[i].setInputType(android.text.InputType.TYPE_CLASS_PHONE);
             if (fields[i][0].equals("people")) ed[i].setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         }
+        smallBtn(row(f), "📍 근처에서 찾기 (위 가게 이름·종류로)").setOnClickListener(v -> nearbyStores(ed[0], ed[1]));
         Switch alt = sw(f, "대안 시간이면 바로 확정해도 돼요 (끄면 확인 후 다시 연락으로 마무리)", "resAltOk", false);
         android.widget.ScrollView sv = new android.widget.ScrollView(this);
         sv.addView(f);
@@ -1631,6 +1647,48 @@ public class AiCamActivity extends Activity {
             });
         });
         d.show();
+    }
+
+    /** 카카오로 근처 가게 찾기 → 고르면 이름·번호 채움 */
+    private void nearbyStores(EditText store, EditText phone) {
+        String q = store.getText().toString().trim();
+        String k = prefs.getString("kakaoKey", "");
+        if (q.isEmpty()) { toast("가게 이름이나 종류(예: 국밥집)를 먼저 적어 주세요"); return; }
+        if (k.isEmpty()) { toast("설정 → 카카오 API 키를 먼저 넣어 주세요"); return; }
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, 21);
+            toast("위치를 허용한 뒤 다시 눌러 주세요");
+            return;
+        }
+        toast("근처에서 찾는 중…");
+        new Thread(() -> {
+            Double lat = null, lng = null;
+            try {
+                android.location.LocationManager lm = (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+                android.location.Location best = null;
+                for (String pr : lm.getProviders(true)) {
+                    android.location.Location l = lm.getLastKnownLocation(pr);
+                    if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
+                }
+                if (best != null) { lat = best.getLatitude(); lng = best.getLongitude(); }
+            } catch (Exception ignored) { }
+            try {
+                java.util.List<Kakao.Place> ps = Kakao.search(k, q, lat, lng);
+                java.util.List<Kakao.Place> withPhone = new java.util.ArrayList<>();
+                for (Kakao.Place p : ps) if (!p.phone.isEmpty()) withPhone.add(p);
+                final boolean near = lat != null;
+                runOnUiThread(() -> {
+                    if (withPhone.isEmpty()) { toast("전화번호가 있는 가게를 못 찾았어요"); return; }
+                    int n = Math.min(5, withPhone.size());
+                    String[] items = new String[n];
+                    for (int i = 0; i < n; i++) { Kakao.Place p = withPhone.get(i); items[i] = p.name + (p.distance.isEmpty() ? "" : " · " + p.distance) + "\n" + p.phone + "\n" + p.address; }
+                    new android.app.AlertDialog.Builder(this).setTitle(near ? "근처 가게" : "가게 (위치를 몰라서 전체에서 찾았어요)")
+                            .setItems(items, (d, which) -> { store.setText(withPhone.get(which).name); phone.setText(withPhone.get(which).phone); })
+                            .setNegativeButton("닫기", null).show();
+                });
+            } catch (Exception e) { runOnUiThread(() -> toast(e.getMessage())); }
+        }).start();
     }
 
     /** 안전장치: 오전 9시~오후 9시, 같은 가게 하루 2번, 하루 전체 상한(기본 10통) */
@@ -2109,6 +2167,7 @@ public class AiCamActivity extends Activity {
     private void saveKey() {
         if (keyEdit == null) return;
         SharedPreferences.Editor e = prefs.edit().putString("key", keyEdit.getText().toString().replaceAll("\\s", "")).putString("model", modelEdit.getText().toString().trim());
+        if (kakaoEdit != null) e.putString("kakaoKey", kakaoEdit.getText().toString().replaceAll("\\s", ""));
         if (claudeKeyEdit != null) e.putString("claudeKey", Claude.cleanKey(claudeKeyEdit.getText().toString()))
                 .putString("claudeModel", claudeModelEdit.getText().toString().trim());
         e.apply();
