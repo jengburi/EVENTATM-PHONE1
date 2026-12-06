@@ -107,9 +107,10 @@ function authed(req) {
 const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, 'http://x');
-    if (u.pathname === '/') return json(res, 200, { ok: true, name: '쟁부리 AI 전화 서버', ver: 3, ready: !!(E.TWILIO_ACCOUNT_SID && E.TWILIO_AUTH_TOKEN && E.TWILIO_FROM && E.GEMINI_API_KEY && E.APP_TOKEN) });
+    if (u.pathname === '/') return json(res, 200, { ok: true, name: '쟁부리 AI 전화 서버', ver: 4, ready: !!(E.TWILIO_ACCOUNT_SID && E.TWILIO_AUTH_TOKEN && E.TWILIO_FROM && E.GEMINI_API_KEY && E.APP_TOKEN) });
     if (u.pathname === '/twiml') { // Twilio가 읽어 가는 주소 (통화 id 자체가 비밀번호 역할)
       const c = calls.get(u.searchParams.get('id'));
+      log('Twilio가 대본 읽어 감', req.method, c ? c.id : '없는 통화');
       res.writeHead(200, { 'Content-Type': 'text/xml' });
       if (!c) return res.end('<Response><Hangup/></Response>');
       return res.end(`<?xml version="1.0" encoding="UTF-8"?><Response><Connect><Stream url="wss://${c.host}/media"><Parameter name="id" value="${c.id}"/></Stream></Connect></Response>`);
@@ -169,6 +170,7 @@ const server = http.createServer(async (req, res) => {
 // ── Twilio 미디어 ↔ Gemini 라이브 ──
 const wss = new WebSocketServer({ server, path: '/media' });
 wss.on('connection', tw => {
+  log('Twilio 소리 연결 들어옴');
   let c = null, streamSid = null, gem = null, ready = false;
   const add = (who, t) => {
     if (!c || !t) return;
