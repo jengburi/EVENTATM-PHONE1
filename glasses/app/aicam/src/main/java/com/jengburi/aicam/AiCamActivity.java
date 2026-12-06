@@ -1599,6 +1599,7 @@ public class AiCamActivity extends Activity {
         LinearLayout f = new LinearLayout(this);
         f.setOrientation(LinearLayout.VERTICAL);
         f.setPadding(dp(18), dp(6), dp(18), dp(6));
+        smallBtn(row(f), "🧪 가족에게 연습 전화 (와이프·엄마로 시험)").setOnClickListener(v -> testCallForm());
         String[][] fields = {{"store", "가게 이름"}, {"phone", "가게 전화번호"}, {"date", "날짜 (예: 오늘, 내일, 12월 7일)"}, {"time", "시간 (예: 19:00)"},
                 {"people", "인원 (숫자)"}, {"extra", "추가 요청 (아기 의자, 룸 등 · 없으면 비워 두기)"}, {"name", "예약자 이름"}, {"callback", "연락받을 번호"}};
         final EditText[] ed = new EditText[fields.length];
@@ -1741,21 +1742,27 @@ public class AiCamActivity extends Activity {
                 + "- 상대가 AI 통화를 원하지 않으면 바로 '죄송합니다, 끊겠습니다'라고 해.\n"
                 + "- 자동 응답(ARS)이나 음성사서함이면 아무 말도 하지 마.\n"
                 + "- 용건이 끝나면 '감사합니다, 좋은 하루 되세요'로 마무리해. 가게 직원에게 말하는 것 말고 다른 말은 하지 마.";
+        aiPhoneCall("가게", v[0], sys,
+                "다음은 AI가 가게에 예약 문의한 통화 녹취야. 결과를 한 줄로 요약해. 첫마디는 '예약됐어요', '예약 못 했어요', '다른 시간이 가능해요', '가게가 AI 통화를 거절했어요', '전화를 받지 않았어요' 중 하나로 시작하고, 시간·인원·특이사항을 짧게 붙여.\n\n",
+                v[2] + " " + v[3] + " " + v[4] + "명 " + v[5]);
+    }
+
+    /** AI 통화 공통: 다른 휴대폰 스피커폰 옆에서 라이브로 대화 → 요약 → 기기에 기록 */
+    private void aiPhoneCall(String otherName, String title, String sys, String sumPrompt, String req) {
         final StringBuilder talk = new StringBuilder();
         final long t0 = System.currentTimeMillis();
         stopLoops();
         if (ttsReady) tts.stop();
-        liveLabel.setText("■ 예약 통화 끝내기");
-        answer.setText("📞 가게와 통화 중… (최대 3분)");
-        log("📞 예약 통화 시작: " + v[0]);
+        liveLabel.setText("■ AI 통화 끝내기");
+        answer.setText("📞 " + title + " 통화 중… (최대 3분)");
+        log("📞 AI 통화 시작: " + title);
         live = new LiveSession(this, prefs, cam, this::log, new LiveSession.Ui() {
             @Override public void onText(String who, String t) {
                 boolean ai = who.equals("teacher");
-                talk.append(ai ? "AI: " : "가게: ").append(t).append('\n');
+                talk.append(ai ? "AI: " : otherName + ": ").append(t).append('\n');
                 String all = talk.toString();
                 runOnUiThread(() -> answer.setText("📞 통화 중\n\n" + all));
-                // 마무리 인사를 했으면 2초 뒤 끝냄
-                if (ai && (t.contains("끊겠습니다") || t.contains("좋은 하루") || t.contains("다시 연락드리겠습니다")))
+                if (ai && (t.contains("끊겠습니다") || t.contains("좋은 하루") || t.contains("다시 연락드리겠습니다") || t.contains("들어가세요")))
                     bgH.postDelayed(() -> { if (live != null) live.running = false; }, 2500);
             }
             @Override public void onState(String st) { runOnUiThread(() -> status.setText(st)); }
@@ -1771,18 +1778,93 @@ public class AiCamActivity extends Activity {
             String tr = talk.toString().trim();
             String result;
             try {
-                result = tr.isEmpty() ? "가게와 대화가 없었어요 (전화를 안 받았거나 소리가 안 들렸어요)"
-                        : ask("다음은 AI가 가게에 예약 문의한 통화 녹취야. 결과를 한 줄로 요약해. 첫마디는 '예약됐어요', '예약 못 했어요', '다른 시간이 가능해요', '가게가 AI 통화를 거절했어요', '전화를 받지 않았어요' 중 하나로 시작하고, 시간·인원·특이사항을 짧게 붙여.\n\n" + tr, null, null);
+                result = tr.isEmpty() ? "대화가 없었어요 (전화를 안 받았거나 소리가 안 들렸어요)" : ask(sumPrompt + tr, null, null);
             } catch (Exception e) { result = "통화는 끝났는데 요약을 못 했어요: " + e.getMessage(); }
             final String r = result;
-            session.add("📞 예약 통화 (" + v[0] + ") → " + r + "\n" + tr);
-            saveReserveLog(v, r, tr);
+            session.add("📞 AI 통화 (" + title + ") → " + r + "\n" + tr);
+            saveReserveLog(new String[]{title, req}, r, tr);
             runOnUiThread(() -> {
                 liveLabel.setText("라이브 대화");
                 answer.setText("📞 " + r + "\n\n" + tr);
                 if (ttsReady) { tts.setLanguage(Locale.KOREAN); tts.speak("휴대폰 전화를 끊어 주세요. " + r, TextToSpeech.QUEUE_FLUSH, null, "res" + System.nanoTime()); }
             });
         }).start();
+    }
+
+    /** 🧪 가족에게 연습 전화: 와이프·엄마 등 아는 사람에게 AI 통화를 미리 시험 (예약 횟수에 안 셈) */
+    private void testCallForm() {
+        if (key().isEmpty()) { toast("먼저 설정에서 Gemini API 키를 넣어 주세요"); return; }
+        LinearLayout f = new LinearLayout(this);
+        f.setOrientation(LinearLayout.VERTICAL);
+        f.setPadding(dp(18), dp(6), dp(18), dp(6));
+        f.addView(text("와이프·엄마처럼 아는 사람에게 AI가 전화하는 걸 미리 시험해 봐요. 예약 횟수에는 안 세요.", 12, SUB, false));
+        f.addView(label("받는 사람 (예: 와이프, 엄마)"));
+        EditText who = edit(f); who.setText(prefs.getString("tc_who", "와이프"));
+        f.addView(label("전화번호 (복사용 · 비워 둬도 돼요)"));
+        EditText ph = edit(f); ph.setInputType(InputType.TYPE_CLASS_PHONE); ph.setText(prefs.getString("tc_phone", ""));
+        f.addView(label("내 이름 (AI가 '누구 대신 전화했다'고 말해요)"));
+        EditText me = edit(f); me.setText(prefs.getString("res_name", ""));
+        f.addView(label("어떤 시험을 할까요?"));
+        String[] kinds = {"🍽 식당 예약 연습 (받는 사람이 가게 직원 역할)", "💬 용건 전하기 (아래 내용을 대신 전해요)", "🙂 안부 전화 (가볍게 안부 묻기)"};
+        android.widget.RadioGroup rg = new android.widget.RadioGroup(this);
+        for (int i = 0; i < kinds.length; i++) { android.widget.RadioButton rb = new android.widget.RadioButton(this); rb.setText(kinds[i]); rb.setId(1000 + i); rg.addView(rb); }
+        rg.check(1000 + prefs.getInt("tc_kind", 0));
+        f.addView(rg);
+        f.addView(label("전할 내용 / 예약 내용 (예: 오늘 저녁 7시에 들어가요, 내일 저녁 7시 4명)"));
+        EditText msg = edit(f); msg.setText(prefs.getString("tc_msg", "내일 저녁 7시 4명"));
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(f);
+        new android.app.AlertDialog.Builder(this).setTitle("🧪 가족에게 연습 전화").setView(sv)
+                .setPositiveButton("다음", (x, y) -> {
+                    String w = who.getText().toString().trim(), p = ph.getText().toString().trim(), m = me.getText().toString().trim(), c = msg.getText().toString().trim();
+                    int k = rg.getCheckedRadioButtonId() - 1000;
+                    if (w.isEmpty()) w = "가족";
+                    if (m.isEmpty()) m = "사용자";
+                    prefs.edit().putString("tc_who", w).putString("tc_phone", p).putString("res_name", m).putInt("tc_kind", k).putString("tc_msg", c).apply();
+                    testCallConfirm(w, p, m, k, c);
+                })
+                .setNegativeButton("취소", null).show();
+    }
+
+    private void testCallConfirm(String who, String phone, String me, int kind, String msg) {
+        new android.app.AlertDialog.Builder(this).setTitle("🧪 " + who + "에게 연습 전화")
+                .setMessage("① 다른 휴대폰으로 " + who + (phone.isEmpty() ? "" : " (" + phone + ")") + "에게 전화를 걸고 스피커폰으로 켜서 이 기기 옆에 두세요."
+                        + "\n② " + who + "가 받으면 [AI 통화 시작]을 누르세요."
+                        + (kind == 0 ? "\n③ " + who + "에게 '가게 직원인 척 해 줘'라고 미리 말해 두면 좋아요." : "")
+                        + "\n\n통화가 끝나면 휴대폰 전화는 직접 끊어 주세요. (최대 3분)")
+                .setPositiveButton("AI 통화 시작", (x, y) -> testCall(who, me, kind, msg))
+                .setNeutralButton("번호 복사", (x, y) -> {
+                    android.content.ClipboardManager cb = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    cb.setPrimaryClip(android.content.ClipData.newPlainText("번호", phone));
+                    toast("복사했어요. 다시 [🧪 연습 전화]를 눌러 이어서 하세요");
+                })
+                .setNegativeButton("취소", null).show();
+    }
+
+    private void testCall(String who, String me, int kind, String msg) {
+        if (liveOn()) { toast("라이브를 먼저 끝내 주세요"); return; }
+        String common = "규칙:\n- 짧고 다정한 한국어로, 한 번에 한 가지만 말해.\n"
+                + "- 결제·계좌·카드·주민번호 같은 정보는 절대 묻지도 말하지도 마.\n"
+                + "- 상대가 AI 통화를 원하지 않으면 바로 '죄송합니다, 끊겠습니다'라고 해.\n"
+                + "- 용건이 끝나면 '감사합니다, 좋은 하루 되세요'로 마무리해.";
+        String sys, sum;
+        if (kind == 0) {
+            sys = "이건 연습 통화야. 받는 사람은 " + me + " 님의 " + who + "이고, 가게 직원 역할을 해 줄 거야. 너는 진짜 가게에 하듯이 예약 문의를 해.\n"
+                    + "첫마디: '안녕하세요, " + me + " 님 대신 예약 문의드리는 AI 비서입니다. 지금은 연습 통화예요.' 그리고 바로 용건: " + msg + " 예약이 되는지 물어봐.\n"
+                    + "원하는 시간이 안 되면 앞뒤 1시간 안에 가능한 시간을 물어보고, 예약자 이름은 " + me + "라고 알려 줘.\n" + common;
+            sum = "다음은 AI 예약 연습 통화 녹취야. AI가 잘했는지 한 줄로 평가해. 첫마디는 '예약 연습 성공', '예약 연습 실패' 중 하나로 시작하고, 어색했던 점이 있으면 짧게 붙여.\n\n";
+        } else if (kind == 1) {
+            sys = "너는 " + me + " 님 대신 " + who + "에게 전화한 AI 비서야. 지금 전화가 연결됐어.\n"
+                    + "첫마디: '안녕하세요, " + me + " 님 대신 전화드린 AI 비서예요.' 그리고 이 내용을 그대로 전해: " + msg + "\n"
+                    + "상대가 답장이나 전할 말을 하면 잘 듣고 '" + me + " 님께 그대로 전할게요'라고 해.\n" + common;
+            sum = "다음은 AI가 용건을 전한 통화 녹취야. 한 줄로 요약해. 첫마디는 '잘 전했어요' 또는 '못 전했어요'로 시작하고, 상대가 전해 달라고 한 말이 있으면 꼭 붙여.\n\n";
+        } else {
+            sys = "너는 " + me + " 님 대신 " + who + "에게 안부 전화를 한 AI 비서야. 지금 전화가 연결됐어.\n"
+                    + "첫마디: '안녕하세요, " + me + " 님 대신 안부 전화드린 AI 비서예요.' 그리고 오늘 하루 어떠셨는지, 식사는 하셨는지 가볍게 물어봐. 세 번쯤 주고받으면 마무리해."
+                    + (msg.isEmpty() ? "" : " 덧붙일 말: " + msg) + "\n" + common;
+            sum = "다음은 AI 안부 전화 녹취야. 상대의 근황과 전해 달라고 한 말을 한 줄로 요약해.\n\n";
+        }
+        aiPhoneCall(who, "연습_" + who, sys, sum, "연습 전화 " + msg);
     }
 
     /** 통화 녹취는 이 기기에만 저장 (앱 폴더/예약기록) */
@@ -1793,7 +1875,7 @@ public class AiCamActivity extends Activity {
             String ts = new java.text.SimpleDateFormat("yyyyMMdd_HHmm", Locale.KOREA).format(new java.util.Date());
             java.io.File f = new java.io.File(dir, ts + "_" + v[0].replaceAll("[^0-9A-Za-z가-힣]", "") + ".txt");
             try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) {
-                o.write(("가게: " + v[0] + "\n요청: " + v[2] + " " + v[3] + " " + v[4] + "명 " + v[5] + "\n결과: " + result + "\n\n" + transcript).getBytes("UTF-8"));
+                o.write(("상대: " + v[0] + "\n요청: " + v[1] + "\n결과: " + result + "\n\n" + transcript).getBytes("UTF-8"));
             }
             log("📞 통화 기록 저장: " + f.getName());
         } catch (Exception e) { log("통화 기록 저장 실패: " + e.getMessage()); }
