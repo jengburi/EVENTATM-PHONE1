@@ -222,7 +222,7 @@ public class LiveSession {
                     try {
                         sendJson(new JSONObject().put("clientContent", new JSONObject()
                                 .put("turns", new JSONArray().put(new JSONObject().put("role", "user")
-                                        .put("parts", new JSONArray().put(new JSONObject().put("text", "(라이브 시작) 한 문장으로 짧게 인사해.")))))
+                                        .put("parts", new JSONArray().put(new JSONObject().put("text", greet)))))
                                 .put("turnComplete", true)).toString());
                     } catch (Exception ignored) { }
                 }
@@ -506,6 +506,8 @@ public class LiveSession {
     private volatile boolean saver = true, frameWanted = false;
     static final int MISS_MS = 8000; // 서버가 내 말을 적은 글은 대답과 같이 늦게 오는 경우가 많아서 넉넉히
     private volatile long heardAt = 0, endTalkStart = 0;
+    /** 연결되자마자 AI에게 보내는 첫 지시 (예약 통화 등에서 바꿈) */
+    public volatile String greet = "(라이브 시작) 한 문장으로 짧게 인사해.";
     private volatile int msgCount = 0; private volatile boolean gotFirst;
     private volatile long endAt = 0; private volatile boolean nudged;
     private long talkStart = 0; private volatile int pendingEnds = 0; private int endMs = 700;

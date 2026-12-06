@@ -214,6 +214,11 @@ public class AiCamActivity extends Activity {
         m.liveSys = "너는 앞을 잘 못 보는 사람의 눈이 되어 주는 도우미야. 웹캠 화면이 들어와. 물어보면 앞의 장면, 거리, 위험, 글자를 짧고 정확하게 알려 줘.";
         m.askHint = "\"앞에 뭐 있어?\" \"이 버스 몇 번이야?\""; modes.add(m);
 
+        m = new Mode("📞", "전화 예약", "AI가 가게에 예약 문의 (전화 거는 휴대폰을 스피커폰으로 옆에)", GREEN);
+        m.action = "예약 준비"; m.actionPrompt = "RESERVE";
+        m.liveSys = "너는 친절한 예약 도우미야. 사용자의 예약 계획을 짧게 도와줘.";
+        m.askHint = "\"근처 국밥집 오늘 7시 2명 예약해 줘\" (물어보기를 누르고 말하세요)"; modes.add(m);
+
         m = new Mode("🎲", "보물찾기 게임", "아이와 하는 물건 찾기·퀴즈 놀이", PURPLE);
         m.action = "미션 줘"; m.actionPrompt = "사진에 보이는 방(또는 장소)을 보고, 아이가 찾아올 수 있는 물건 미션 하나를 재밌게 내 줘 (예: '빨간색이면서 동그란 걸 찾아와!'). 사진에 이미 맞는 물건을 들고 있으면 정답인지 판정하고 크게 칭찬해 줘. 2문장.";
         m.liveSys = "너는 신나는 보물찾기 게임 진행자야. 웹캠 화면이 들어와. 아이에게 물건 찾기 미션이나 퀴즈를 내고, 아이가 물건을 보여 주면 맞는지 판정하고 칭찬해. 짧고 신나게.";
@@ -855,6 +860,7 @@ public class AiCamActivity extends Activity {
             case "고장 도우미": return "microscope";
             case "눈 대신 보기": return "eye";
             case "보물찾기 게임": return "sparkle";
+            case "전화 예약": return "chat";
             default: return "palette";
         }
     }
@@ -1526,6 +1532,7 @@ public class AiCamActivity extends Activity {
     }
 
     private String askVoice() throws Exception {
+        if ("RESERVE".equals(mode.actionPrompt)) return reserveByVoice();
         say("네, 말씀하세요");
         waitSpeech(4);
         if (liveOn()) return "라이브 중이에요. 그냥 말로 물어보세요";
@@ -1541,10 +1548,197 @@ public class AiCamActivity extends Activity {
     }
 
     private String doAction() throws Exception {
+        if ("RESERVE".equals(mode.actionPrompt)) { runOnUiThread(() -> reserveForm(null)); return null; }
         if (mode.actionPrompt == null) { takePhoto(); return null; }
         String a = ask(base() + mode.actionPrompt, photo(), null);
         session.add(mode.name + " " + mode.action + " → " + a);
         return mode.emoji + " " + a;
+    }
+
+    // ============================== 📞 전화 예약 (휴대폰 한 대로 걸고, 이 기기의 AI가 스피커폰 너머로 대화) ==============================
+    // 안드로이드는 통화 중에 일반 앱이 통화 소리를 듣지 못하게 막아서(통화 중엔 앱 마이크가 무음),
+    // 전화는 다른 휴대폰으로 걸어 스피커폰으로 이 기기 옆에 두고, 이 기기의 라이브 AI가 소리로 대화해요.
+    static final String RES_PARSE = "사용자가 가게 예약을 부탁했어(첨부 오디오, 사진이 있으면 간판·전단·명함일 수 있어). "
+            + "다음 JSON 한 줄로만 답해 (모르면 빈 문자열): {\"store\":\"가게 이름이나 종류\",\"phone\":\"전화번호 숫자와 -\",\"date\":\"오늘/내일/12월 7일 등\",\"time\":\"19:00 형식\",\"people\":\"숫자\",\"extra\":\"추가 요청\",\"name\":\"예약자 이름\"}. "
+            + "사진에 가게 전화번호가 보이면 phone 에 넣어.";
+
+    private String reserveByVoice() throws Exception {
+        say("어디에 언제 몇 명 예약할지 말씀하세요");
+        waitSpeech(5);
+        byte[] wav = Mic.record(8, 20, this::log);
+        if (wav == null) return "못 들었어요. 다시 눌러서 말씀해 주세요.";
+        byte[] j = null;
+        try { j = cam.snapshotForAi(85); } catch (Exception ignored) { }
+        String a = ask(RES_PARSE, j, wav);
+        org.json.JSONObject o;
+        try { o = new org.json.JSONObject(a.substring(a.indexOf('{'), a.lastIndexOf('}') + 1)); }
+        catch (Exception e) { o = new org.json.JSONObject(); }
+        final org.json.JSONObject fo = o;
+        runOnUiThread(() -> reserveForm(fo));
+        return "📞 예약 내용을 정리했어요. 빠진 곳을 채우고 확인해 주세요";
+    }
+
+    /** 예약 내용 확인·수정 화면 */
+    private void reserveForm(org.json.JSONObject pre) {
+        if (key().isEmpty()) { toast("먼저 설정에서 Gemini API 키를 넣어 주세요"); return; }
+        LinearLayout f = new LinearLayout(this);
+        f.setOrientation(LinearLayout.VERTICAL);
+        f.setPadding(dp(18), dp(6), dp(18), dp(6));
+        String[][] fields = {{"store", "가게 이름"}, {"phone", "가게 전화번호"}, {"date", "날짜 (예: 오늘, 내일, 12월 7일)"}, {"time", "시간 (예: 19:00)"},
+                {"people", "인원 (숫자)"}, {"extra", "추가 요청 (아기 의자, 룸 등 · 없으면 비워 두기)"}, {"name", "예약자 이름"}, {"callback", "연락받을 번호"}};
+        final EditText[] ed = new EditText[fields.length];
+        for (int i = 0; i < fields.length; i++) {
+            f.addView(label(fields[i][1]));
+            ed[i] = edit(f);
+            String v = pre != null ? pre.optString(fields[i][0], "") : "";
+            if (v.isEmpty() && (fields[i][0].equals("name") || fields[i][0].equals("callback"))) v = prefs.getString("res_" + fields[i][0], "");
+            ed[i].setText(v);
+            if (fields[i][0].equals("phone") || fields[i][0].equals("callback")) ed[i].setInputType(android.text.InputType.TYPE_CLASS_PHONE);
+            if (fields[i][0].equals("people")) ed[i].setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        }
+        Switch alt = sw(f, "대안 시간이면 바로 확정해도 돼요 (끄면 확인 후 다시 연락으로 마무리)", "resAltOk", false);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(f);
+        android.app.AlertDialog d = new android.app.AlertDialog.Builder(this).setTitle("📞 전화 예약 내용")
+                .setView(sv).setPositiveButton("다음", null).setNeutralButton("간판·전단에서 번호 읽기", null).setNegativeButton("취소", null).create();
+        d.setOnShowListener(x -> {
+            d.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                toast("웹캠에 간판·전단·명함을 비춰 주세요. 읽는 중…");
+                new Thread(() -> {
+                    try {
+                        String a = ask("사진 속 간판·전단·명함에서 가게 이름과 전화번호를 찾아 JSON 한 줄로만: {\"store\":\"\",\"phone\":\"\"}", photo(), null);
+                        org.json.JSONObject o = new org.json.JSONObject(a.substring(a.indexOf('{'), a.lastIndexOf('}') + 1));
+                        runOnUiThread(() -> {
+                            if (!o.optString("store").isEmpty()) ed[0].setText(o.optString("store"));
+                            if (!o.optString("phone").isEmpty()) ed[1].setText(o.optString("phone"));
+                            toast(o.optString("phone").isEmpty() ? "번호를 못 찾았어요. 더 가까이 비춰 주세요" : "읽었어요");
+                        });
+                    } catch (Exception e) { runOnUiThread(() -> toast("못 읽었어요: " + e.getMessage())); }
+                }).start();
+            });
+            d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String[] val = new String[fields.length];
+                for (int i = 0; i < fields.length; i++) val[i] = ed[i].getText().toString().trim();
+                for (int i = 0; i < fields.length; i++) {
+                    if (i == 5) continue; // 추가 요청은 없어도 됨
+                    if (val[i].isEmpty()) { toast(fields[i][1].replaceAll(" \\(.*", "") + "을(를) 채워 주세요"); ed[i].requestFocus(); return; }
+                }
+                prefs.edit().putString("res_name", val[6]).putString("res_callback", val[7]).apply();
+                String why = reserveBlocked(val[1]);
+                if (why != null) { new android.app.AlertDialog.Builder(this).setTitle("지금은 걸 수 없어요").setMessage(why).setPositiveButton("확인", null).show(); return; }
+                d.dismiss();
+                reserveConfirm(val, alt.isChecked());
+            });
+        });
+        d.show();
+    }
+
+    /** 안전장치: 오전 9시~오후 9시, 같은 가게 하루 2번, 하루 전체 상한(기본 10통) */
+    private String reserveBlocked(String phone) {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        int h = c.get(java.util.Calendar.HOUR_OF_DAY);
+        if (h < 9 || h >= 21) return "가게에는 오전 9시부터 오후 9시 사이에만 전화해요. 그 시간에 다시 해 주세요.";
+        String day = new java.text.SimpleDateFormat("yyyyMMdd", Locale.KOREA).format(c.getTime());
+        if (!day.equals(prefs.getString("resDay", ""))) {
+            SharedPreferences.Editor e = prefs.edit().putString("resDay", day).putInt("resCount", 0);
+            for (String k : prefs.getAll().keySet()) if (k.startsWith("resStore_")) e.remove(k);
+            e.apply();
+        }
+        int limit = prefs.getInt("resLimit", 10);
+        if (prefs.getInt("resCount", 0) >= limit) return "오늘 예약 전화를 " + limit + "통 다 썼어요. 내일 다시 해 주세요.";
+        String pk = "resStore_" + phone.replaceAll("[^0-9]", "");
+        if (prefs.getInt(pk, 0) >= 2) return "이 가게에는 오늘 벌써 2번 전화했어요. 같은 가게는 하루 2번까지만 걸어요.";
+        return null;
+    }
+
+    private void reserveConfirm(String[] v, boolean altOk) {
+        String what = v[0] + " (" + v[1] + ")에 " + v[2] + " " + v[3] + " " + v[4] + "명 예약 전화를 걸까요?";
+        new android.app.AlertDialog.Builder(this).setTitle("📞 예약 전화 확인")
+                .setMessage(what + (v[5].isEmpty() ? "" : "\n추가 요청: " + v[5])
+                        + "\n\n① 다른 휴대폰으로 " + v[1] + " 에 전화를 걸고 스피커폰으로 켜서 이 기기 옆에 두세요."
+                        + "\n② 가게가 받으면 [AI 통화 시작]을 누르세요. AI가 이 기기 스피커로 말해요."
+                        + "\n③ 통화가 끝나면 휴대폰 전화는 직접 끊어 주세요. (최대 3분)"
+                        + "\n\n※ 안드로이드는 통화 중에 앱이 통화 소리를 못 듣게 막아서, 전화는 다른 휴대폰으로 걸어야 해요.")
+                .setPositiveButton("AI 통화 시작", (x, y) -> reserveCall(v, altOk))
+                .setNeutralButton("번호 복사", (x, y) -> {
+                    android.content.ClipboardManager cb = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    cb.setPrimaryClip(android.content.ClipData.newPlainText("가게 번호", v[1]));
+                    toast("번호를 복사했어요. 다시 [예약 준비]를 눌러 이어서 하세요");
+                })
+                .setNegativeButton("취소", null).show();
+    }
+
+    private void reserveCall(String[] v, boolean altOk) {
+        if (liveOn()) { toast("라이브를 먼저 끝내 주세요"); return; }
+        String pk = "resStore_" + v[1].replaceAll("[^0-9]", "");
+        prefs.edit().putInt("resCount", prefs.getInt("resCount", 0) + 1).putInt(pk, prefs.getInt(pk, 0) + 1).apply();
+        String sys = "너는 '" + v[6] + "' 님 대신 가게에 예약 문의 전화를 하는 AI 비서야. 지금 전화가 연결됐고, 들리는 목소리는 가게 직원이야.\n"
+                + "첫마디는 꼭 이렇게: '안녕하세요, " + v[6] + " 님 대신 예약 문의드리는 AI 비서입니다. 통화 내용은 기록됩니다.' 그리고 바로 용건: "
+                + v[2] + " " + v[3] + "에 " + v[4] + "명 예약이 되는지 물어봐." + (v[5].isEmpty() ? "" : " 추가 요청: " + v[5] + " (예약이 되면 물어봐).") + "\n"
+                + "규칙:\n- 짧고 공손한 한국어로, 한 번에 한 가지만 물어봐.\n"
+                + "- 원하는 시간이 안 되면 앞뒤 1시간 안에 가능한 시간을 물어봐. "
+                + (altOk ? "가능한 시간 중 가장 가까운 시간으로 확정해도 돼.\n" : "바로 확정하지 말고 '확인 후 다시 연락드리겠습니다'라고 하고 마무리해.\n")
+                + "- 예약자 이름은 " + v[6] + ", 연락처는 " + v[7] + ". 물어보면 알려 줘.\n"
+                + "- 예약금, 카드 번호, 계좌, 주민번호 같은 결제·개인정보를 요구하면 응하지 말고 '예약자에게 직접 연락드리라고 전하겠습니다'라고 하고 연락처만 알려 줘.\n"
+                + "- 상대가 AI 통화를 원하지 않으면 바로 '죄송합니다, 끊겠습니다'라고 해.\n"
+                + "- 자동 응답(ARS)이나 음성사서함이면 아무 말도 하지 마.\n"
+                + "- 용건이 끝나면 '감사합니다, 좋은 하루 되세요'로 마무리해. 가게 직원에게 말하는 것 말고 다른 말은 하지 마.";
+        final StringBuilder talk = new StringBuilder();
+        final long t0 = System.currentTimeMillis();
+        stopLoops();
+        if (ttsReady) tts.stop();
+        liveLabel.setText("■ 예약 통화 끝내기");
+        answer.setText("📞 가게와 통화 중… (최대 3분)");
+        log("📞 예약 통화 시작: " + v[0]);
+        live = new LiveSession(this, prefs, cam, this::log, new LiveSession.Ui() {
+            @Override public void onText(String who, String t) {
+                boolean ai = who.equals("teacher");
+                talk.append(ai ? "AI: " : "가게: ").append(t).append('\n');
+                String all = talk.toString();
+                runOnUiThread(() -> answer.setText("📞 통화 중\n\n" + all));
+                // 마무리 인사를 했으면 2초 뒤 끝냄
+                if (ai && (t.contains("끊겠습니다") || t.contains("좋은 하루") || t.contains("다시 연락드리겠습니다")))
+                    bgH.postDelayed(() -> { if (live != null) live.running = false; }, 2500);
+            }
+            @Override public void onState(String st) { runOnUiThread(() -> status.setText(st)); }
+            @Override public void onMic(boolean listening, float level) {
+                if (System.currentTimeMillis() - t0 > 180000 && live != null && live.running) { live.running = false; log("📞 3분이 넘어서 끝냈어요"); }
+            }
+        });
+        live.greet = "(전화가 연결됐어. 규칙대로 첫마디를 말해.)";
+        live.otherSpeaking = () -> ttsReady && tts.isSpeaking();
+        live.running = true;
+        new Thread(() -> {
+            live.run(sys);
+            String tr = talk.toString().trim();
+            String result;
+            try {
+                result = tr.isEmpty() ? "가게와 대화가 없었어요 (전화를 안 받았거나 소리가 안 들렸어요)"
+                        : ask("다음은 AI가 가게에 예약 문의한 통화 녹취야. 결과를 한 줄로 요약해. 첫마디는 '예약됐어요', '예약 못 했어요', '다른 시간이 가능해요', '가게가 AI 통화를 거절했어요', '전화를 받지 않았어요' 중 하나로 시작하고, 시간·인원·특이사항을 짧게 붙여.\n\n" + tr, null, null);
+            } catch (Exception e) { result = "통화는 끝났는데 요약을 못 했어요: " + e.getMessage(); }
+            final String r = result;
+            session.add("📞 예약 통화 (" + v[0] + ") → " + r + "\n" + tr);
+            saveReserveLog(v, r, tr);
+            runOnUiThread(() -> {
+                liveLabel.setText("라이브 대화");
+                answer.setText("📞 " + r + "\n\n" + tr);
+                if (ttsReady) { tts.setLanguage(Locale.KOREAN); tts.speak("휴대폰 전화를 끊어 주세요. " + r, TextToSpeech.QUEUE_FLUSH, null, "res" + System.nanoTime()); }
+            });
+        }).start();
+    }
+
+    /** 통화 녹취는 이 기기에만 저장 (앱 폴더/예약기록) */
+    private void saveReserveLog(String[] v, String result, String transcript) {
+        try {
+            java.io.File dir = new java.io.File(getExternalFilesDir(null), "예약기록");
+            dir.mkdirs();
+            String ts = new java.text.SimpleDateFormat("yyyyMMdd_HHmm", Locale.KOREA).format(new java.util.Date());
+            java.io.File f = new java.io.File(dir, ts + "_" + v[0].replaceAll("[^0-9A-Za-z가-힣]", "") + ".txt");
+            try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) {
+                o.write(("가게: " + v[0] + "\n요청: " + v[2] + " " + v[3] + " " + v[4] + "명 " + v[5] + "\n결과: " + result + "\n\n" + transcript).getBytes("UTF-8"));
+            }
+            log("📞 통화 기록 저장: " + f.getName());
+        } catch (Exception e) { log("통화 기록 저장 실패: " + e.getMessage()); }
     }
 
     private void toggleWatch() {
