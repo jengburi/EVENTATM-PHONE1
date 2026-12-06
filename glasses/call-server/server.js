@@ -97,6 +97,26 @@ async function pickModel() {
 
 const RULES = '\n\n[꼭 지킬 규칙] 첫마디에 반드시 자신이 AI 비서라고 밝혀. 결제·카드·계좌·주민번호는 묻지도 말하지도 마. 상대가 AI 통화를 원하지 않으면 바로 사과하고 끝내. 전화라서 짧고 또렷하게 말해.';
 
+function esc(t) { return String(t).replace(/[<>&"']/g, ch => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[ch])); }
+function xml(inner) { return `<?xml version="1.0" encoding="UTF-8"?><Response>${inner}</Response>`; }
+
+// 주고받기 방식의 글자 대답 (빠르고 싼 모델)
+async function geminiText(c) {
+  const model = (E.GEMINI_TEXT_MODEL || 'gemini-flash-lite-latest').replace(/^models\//, '');
+  const contents = [{ role: 'user', parts: [{ text: c.greet }] }];
+  for (const t of c.transcript) contents.push({ role: t.who === 'ai' ? 'model' : 'user', parts: [{ text: t.text }] });
+  if (contents.length > 1 && contents[contents.length - 1].role === 'model') contents.push({ role: 'user', parts: [{ text: '(상대가 아무 말도 안 했어)' }] });
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    method: 'POST', headers: { 'x-goog-api-key': E.GEMINI_API_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ systemInstruction: { parts: [{ text: c.sys + '\n지금은 전화 통화야. 한 번에 1~2문장으로 아주 짧게, 소리 내어 읽기 좋은 말로만 대답해. 괄호·기호·이모지는 쓰지 마.' }] },
+      contents, generationConfig: { maxOutputTokens: 200, temperature: 0.6 } }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error((j.error && j.error.message) || ('Gemini ' + r.status));
+  const t = ((((j.candidates || [])[0] || {}).content || {}).parts || []).map(p => p.text || '').join('').trim();
+  return t.replace(/[*#_`]/g, '') || '네.';
+}
+
 // ── HTTP ──
 function json(res, code, o) { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(o)); }
 function authed(req) {
@@ -107,13 +127,45 @@ function authed(req) {
 const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, 'http://x');
-    if (u.pathname === '/') return json(res, 200, { ok: true, name: '쟁부리 AI 전화 서버', ver: 6, ready: !!(E.TWILIO_ACCOUNT_SID && E.TWILIO_AUTH_TOKEN && E.TWILIO_FROM && E.GEMINI_API_KEY && E.APP_TOKEN) });
+    if (u.pathname === '/') return json(res, 200, { ok: true, name: '쟁부리 AI 전화 서버', ver: 7, ready: !!(E.TWILIO_ACCOUNT_SID && E.TWILIO_AUTH_TOKEN && E.TWILIO_FROM && E.GEMINI_API_KEY && E.APP_TOKEN) });
     if (u.pathname === '/twiml') { // Twilio가 읽어 가는 주소 (통화 id 자체가 비밀번호 역할)
       const c = calls.get(u.searchParams.get('id'));
       log('Twilio가 대본 읽어 감', req.method, c ? c.id : '없는 통화');
       res.writeHead(200, { 'Content-Type': 'text/xml' });
       if (!c) return res.end('<Response><Hangup/></Response>');
-      return res.end(`<?xml version="1.0" encoding="UTF-8"?><Response><Say language="ko-KR">AI 비서를 연결할게요.</Say><Connect><Stream url="wss://${c.host}/media"><Parameter name="id" value="${c.id}"/></Stream></Connect></Response>`);
+      if (E.CALL_MODE === 'turn') return res.end(xml(`<Redirect method="POST">https://${c.host}/turn?id=${c.id}</Redirect>`));
+      // 실시간 연결이 막히면(체험판 등) Connect 다음 줄로 넘어가서 '주고받기' 방식으로 이어감
+      return res.end(xml(`<Connect><Stream url="wss://${c.host}/media"><Parameter name="id" value="${c.id}"/></Stream></Connect><Redirect method="POST">https://${c.host}/turn?id=${c.id}</Redirect>`));
+    }
+
+    // ── 주고받기 방식: Twilio가 상대 말을 글자로 → Gemini 글자 대답 → Twilio 한국어 목소리 ──
+    if (u.pathname === '/turn' || u.pathname === '/heard') {
+      const c = calls.get(u.searchParams.get('id'));
+      res.writeHead(200, { 'Content-Type': 'text/xml' });
+      if (!c || c.ended) return res.end(xml('<Hangup/>'));
+      let body = ''; for await (const ch of req) { body += ch; if (body.length > 20000) break; }
+      const f = new URLSearchParams(body);
+      c.status = 'talking'; c.turnMode = true;
+      if (!c.turnStarted) { c.turnStarted = Date.now(); log('주고받기 방식 시작', c.id); setTimeout(() => hangup(c, '3분 넘음'), MAX_SEC * 1000); }
+      let reply = '';
+      try {
+        if (u.pathname === '/heard') {
+          const said = (f.get('SpeechResult') || '').trim();
+          if (said) { c.transcript.push({ who: 'them', text: said }); c.silent = 0; log('상대', c.id, said.length + '자'); }
+          else c.silent = (c.silent || 0) + 1;
+          if (!said && c.silent >= 3) { c.reason = '상대가 말이 없음'; c.ended = true; return res.end(xml('<Say language="ko-KR" voice="Polly.Seoyeon">다음에 다시 연락드릴게요. 감사합니다.</Say><Hangup/>')); }
+          reply = said ? await geminiText(c) : '여보세요? 잘 안 들려요.';
+        } else if (!c.transcript.length) {
+          reply = await geminiText(c); // 첫마디
+        } else reply = '여보세요?';
+      } catch (e) { log('주고받기 AI 오류', e.message); reply = '죄송해요, 잠시 문제가 생겼어요. 다시 연락드릴게요.'; c.reason = 'AI 오류 ' + e.message; c.ended = true;
+        return res.end(xml(`<Say language="ko-KR" voice="Polly.Seoyeon">${esc(reply)}</Say><Hangup/>`)); }
+      if (reply && !/^여보세요/.test(reply)) c.transcript.push({ who: 'ai', text: reply });
+      const bye = /끊겠습니다|좋은 하루|다시 연락드리겠습니다|안녕히 계세요|마칠게요/.test(reply);
+      if (bye) { c.ended = true; c.reason = '마무리 인사'; return res.end(xml(`<Say language="ko-KR" voice="Polly.Seoyeon">${esc(reply)}</Say><Hangup/>`)); }
+      return res.end(xml(`<Gather input="speech" language="ko-KR" speechTimeout="auto" actionOnEmptyResult="true" action="https://${c.host}/heard?id=${c.id}" method="POST">`
+        + `<Say language="ko-KR" voice="Polly.Seoyeon">${esc(reply)}</Say></Gather>`
+        + `<Redirect method="POST">https://${c.host}/heard?id=${c.id}</Redirect>`));
     }
     if (!authed(req)) return json(res, 401, { error: '서버 비밀번호(APP_TOKEN)가 맞지 않아요' });
 
