@@ -660,9 +660,9 @@ public class AiCamActivity extends Activity {
                     items[0] = "자동 (앱이 알아서 고름)";
                     for (int i = 0; i < ms.size(); i++) items[i + 1] = ms.get(i) + "\n   " + LiveSession.modelHint(ms.get(i));
                     runOnUiThread(() -> new android.app.AlertDialog.Builder(this).setTitle("라이브 모델 고르기")
-                            .setItems(items, (d, w) -> {
-                                prefs.edit().putString("liveModelPick", w == 0 ? "" : ms.get(w - 1)).apply();
-                                if (w == 0) LiveSession.resetModel(prefs);
+                            .setItems(items, (d, which) -> {
+                                prefs.edit().putString("liveModelPick", which == 0 ? "" : ms.get(which - 1)).apply();
+                                if (which == 0) LiveSession.resetModel(prefs);
                                 lmName.setText(LiveSession.currentModel(this, prefs));
                                 toast("다음 라이브부터 적용돼요");
                             }).setNegativeButton("닫기", null).show());
