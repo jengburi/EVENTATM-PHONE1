@@ -219,6 +219,11 @@ public class AiCamActivity extends Activity {
         m.liveSys = "너는 친절한 예약 도우미야. 사용자의 예약 계획을 짧게 도와줘.";
         m.askHint = "\"근처 국밥집 오늘 7시 2명 예약해 줘\" (물어보기를 누르고 말하세요)"; modes.add(m);
 
+        m = new Mode("🧪", "연습 전화", "와이프·엄마에게 AI 전화 시험 (예약 연습·용건 전하기·안부)", GREEN);
+        m.action = "연습 전화 준비"; m.actionPrompt = "TESTCALL";
+        m.liveSys = "너는 친절한 전화 도우미야. 사용자의 연습 전화 계획을 짧게 도와줘.";
+        m.askHint = "[연습 전화 준비]를 누르세요"; modes.add(m);
+
         m = new Mode("🎲", "보물찾기 게임", "아이와 하는 물건 찾기·퀴즈 놀이", PURPLE);
         m.action = "미션 줘"; m.actionPrompt = "사진에 보이는 방(또는 장소)을 보고, 아이가 찾아올 수 있는 물건 미션 하나를 재밌게 내 줘 (예: '빨간색이면서 동그란 걸 찾아와!'). 사진에 이미 맞는 물건을 들고 있으면 정답인지 판정하고 크게 칭찬해 줘. 2문장.";
         m.liveSys = "너는 신나는 보물찾기 게임 진행자야. 웹캠 화면이 들어와. 아이에게 물건 찾기 미션이나 퀴즈를 내고, 아이가 물건을 보여 주면 맞는지 판정하고 칭찬해. 짧고 신나게.";
@@ -876,6 +881,7 @@ public class AiCamActivity extends Activity {
             case "눈 대신 보기": return "eye";
             case "보물찾기 게임": return "sparkle";
             case "전화 예약": return "chat";
+            case "연습 전화": return "sparkle";
             default: return "palette";
         }
     }
@@ -1548,6 +1554,7 @@ public class AiCamActivity extends Activity {
 
     private String askVoice() throws Exception {
         if ("RESERVE".equals(mode.actionPrompt)) return reserveByVoice();
+        if ("TESTCALL".equals(mode.actionPrompt)) { runOnUiThread(this::testCallForm); return null; }
         say("네, 말씀하세요");
         waitSpeech(4);
         if (liveOn()) return "라이브 중이에요. 그냥 말로 물어보세요";
@@ -1564,6 +1571,7 @@ public class AiCamActivity extends Activity {
 
     private String doAction() throws Exception {
         if ("RESERVE".equals(mode.actionPrompt)) { runOnUiThread(() -> reserveForm(null)); return null; }
+        if ("TESTCALL".equals(mode.actionPrompt)) { runOnUiThread(this::testCallForm); return null; }
         if (mode.actionPrompt == null) { takePhoto(); return null; }
         String a = ask(base() + mode.actionPrompt, photo(), null);
         session.add(mode.name + " " + mode.action + " → " + a);
