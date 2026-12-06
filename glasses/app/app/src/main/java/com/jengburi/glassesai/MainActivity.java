@@ -305,6 +305,27 @@ public class MainActivity extends Activity implements AppCore.Ui {
         lvh.addView(liveSw);
         lv.addView(lvh);
         lv.addView(hint("XK 안경·USB 카메라는 몇 초마다 앞을 보며 대화해요. S1Pro·M88 은 시작할 때 한 장 찍고 목소리로 대화해요. 끝내려면 안경 버튼이나 \"그만\"."));
+        sw(lv, "말 끝나면 바로 대답 (조용해지면 바로 AI가 대답해요)", "liveLocalVad", true);
+        sw(lv, "요금 아끼기 (말할 때만 소리·화면 보내기)", "liveSaver", true);
+        sw(lv, "저렴한 모델 (글자로 대답 → 휴대폰이 읽어 줌 · 훨씬 쌈)", "liveCheap", false);
+        LinearLayout lvc = new LinearLayout(this);
+        lvc.setPadding(0, dp(4), 0, dp(4));
+        TextView vBtn = chip(lvc, "live", "목소리: " + GlassesLive.VOICE_NAMES[Math.max(0, java.util.Arrays.asList(GlassesLive.VOICE_IDS).indexOf(core.prefs.getString("liveVoice", "")))]);
+        vBtn.setOnClickListener(v -> new android.app.AlertDialog.Builder(this).setTitle("라이브 AI 목소리")
+                .setSingleChoiceItems(GlassesLive.VOICE_NAMES, Math.max(0, java.util.Arrays.asList(GlassesLive.VOICE_IDS).indexOf(core.prefs.getString("liveVoice", ""))), (d, which) -> {
+                    core.prefs.edit().putString("liveVoice", GlassesLive.VOICE_IDS[which]).apply();
+                    vBtn.setText("목소리: " + GlassesLive.VOICE_NAMES[which]);
+                    d.dismiss();
+                    toast("다음 라이브부터 바뀌어요");
+                }).show());
+        TextView sBtn = chip(lvc, null, "주변: " + GlassesLive.SENS_NAMES[core.prefs.getInt("liveSens", 1)]);
+        sBtn.setOnClickListener(v -> new android.app.AlertDialog.Builder(this).setTitle("주변 소음 (말소리 판단 기준)")
+                .setSingleChoiceItems(GlassesLive.SENS_NAMES, core.prefs.getInt("liveSens", 1), (d, which) -> {
+                    core.prefs.edit().putInt("liveSens", which).apply();
+                    sBtn.setText("주변: " + GlassesLive.SENS_NAMES[which]);
+                    d.dismiss();
+                }).show());
+        lv.addView(lvc);
 
         // AI 대답
         LinearLayout ac = card(col);

@@ -43,6 +43,16 @@ public class GlassesLive {
 
     GlassesLive(AppCore core) { this.core = core; }
 
+    // ── AI캠 라이브에서 옮겨 온 설정 ──
+    public static final String[] VOICE_NAMES = {"기본", "여성·또렷함", "여성·산뜻함", "여성·젊음", "여성·밝음", "남성·경쾌함", "남성·차분함", "남성·신남", "남성·단단함"};
+    public static final String[] VOICE_IDS = {"", "Kore", "Aoede", "Leda", "Zephyr", "Puck", "Charon", "Fenrir", "Orus"};
+    public static final String[] SENS_NAMES = {"조용한 곳", "보통", "시끄러운 곳"};
+    static final int[] SENS_MIN = {800, 1500, 2600};
+    private volatile boolean noVoice;          // 목소리 설정 때문에 연결이 안 되면 기본 목소리로
+    private volatile long playEndAt = 0;       // AI 목소리가 끝나는 시각 (재생 위치 대신 시간으로 계산)
+    private volatile long endAt = 0, endTalkStart = 0, heardAt = 0; // 말 끝난 시각 · 서버가 알아들은 시각
+    private volatile boolean frameWanted;      // 요금 아끼기: 말 시작할 때만 화면 한 장
+
     public void toggle() { if (running) stop(); else start(); }
 
     public void stop() {
@@ -59,7 +69,8 @@ public class GlassesLive {
 
     String findModel() {
         String saved = core.prefs.getString("liveModel", "");
-        if (!saved.isEmpty()) return saved;
+        boolean cheap = core.prefs.getBoolean("liveCheap", false);
+        if (!saved.isEmpty() && saved.contains("audio") != cheap) return saved; // 저렴한 모델 설정을 바꾸면 다시 고름
         try {
             java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
                     "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200").openConnection();
@@ -78,7 +89,8 @@ public class GlassesLive {
                 if (name.contains("audio")) { if (audio == null || name.compareTo(audio) > 0) audio = name; }
                 else if (text == null || name.compareTo(text) > 0) text = name;
             }
-            String pick = audio != null ? audio : text;
+            boolean cheap = core.prefs.getBoolean("liveCheap", false);
+            String pick = cheap ? (text != null ? text : audio) : (audio != null ? audio : text);
             core.log("라이브 모델: " + pick);
             return pick;
         } catch (Exception e) {
@@ -152,13 +164,60 @@ public class GlassesLive {
                         frameThread.start();
                     }
                 }
+                boolean gate = core.prefs.getBoolean("liveLocalVad", true);
+                boolean saver = core.prefs.getBoolean("liveSaver", true);
+                int voiceMin = SENS_MIN[Math.max(0, Math.min(2, core.prefs.getInt("liveSens", 1)))];
+                double noise = 300;
+                int voicedRun = 0, quietRun = 0, voicedTotal = 0;
+                boolean talking = false, missWarned = false;
+                long lastVoice = 0;
+                java.util.ArrayDeque<byte[]> pre = new java.util.ArrayDeque<>();
                 while (running && !closed) {
                     int n = rec.read(buf, 0, frame);
                     if (n <= 0) continue;
                     byte[] pcm = AudioQ.toBytes(buf, n);
-                    if (aiSpeaking()) java.util.Arrays.fill(pcm, (byte) 0); // AI 목소리를 다시 듣지 않게
-                    ws.send(new JSONObject().put("realtimeInput", new JSONObject().put("audio", new JSONObject()
-                            .put("data", Base64.encodeToString(pcm, Base64.NO_WRAP)).put("mimeType", "audio/pcm;rate=16000"))).toString());
+                    long now = System.currentTimeMillis();
+                    boolean muted = aiSpeaking();
+                    if (muted) java.util.Arrays.fill(pcm, (byte) 0); // AI 목소리를 다시 듣지 않게
+                    double sum = 0;
+                    for (int i = 0; i < n; i++) sum += (double) buf[i] * buf[i];
+                    double level = muted ? 0 : Math.sqrt(sum / n);
+                    if (!talking && !muted) noise = noise * 0.95 + Math.min(level, noise * 3) * 0.05; // 주변 소음 바닥
+                    double th = Math.max(noise * 2, voiceMin);
+                    boolean voiced = level > th;
+                    // 못 들었어요: 말이 끝났는데 한참 대답이 없으면 (서버가 알아들었으면 조금 더 기다림)
+                    if (endAt > 0 && !talking && !muted && !missWarned) {
+                        boolean heard = heardAt >= endTalkStart;
+                        if (now - endAt > (heard ? 12000 : 8000)) {
+                            missWarned = true; endAt = 0;
+                            core.log("🙉 대답이 없어요 → 다시 말해 달라고 안내");
+                            show("🙉 못 들었어요. 한 번 더 말해 주세요");
+                            core.say("못 들었어요. 한 번 더 말해 주세요");
+                        }
+                    }
+                    if (!gate) { sendAudio(pcm); continue; }
+                    if (!talking) {
+                        voicedRun = voiced ? voicedRun + 1 : 0;
+                        pre.addLast(pcm);
+                        while (pre.size() > 5) pre.removeFirst();
+                        if (voicedRun >= 2) {
+                            talking = true; quietRun = 0; voicedTotal = 0; missWarned = false;
+                            endTalkStart = now;
+                            frameWanted = true;
+                            for (byte[] b : pre) sendAudio(b);
+                            pre.clear();
+                        } else if (!saver || now - lastVoice < 2500) {
+                            sendAudio(muted ? pcm : quiet(pcm)); // 말 끝난 뒤 잠깐은 조용함을 보내 서버가 바로 대답하게
+                        }
+                    } else {
+                        sendAudio(pcm);
+                        lastVoice = now;
+                        if (voiced) { quietRun = 0; voicedTotal++; } else quietRun++;
+                        if (quietRun >= 5) { // 0.5초 조용 → 말 끝
+                            talking = false; voicedRun = 0;
+                            if (voicedTotal >= 3) { endAt = now; core.log("🎤 말 끝 → 서버가 바로 대답"); }
+                        }
+                    }
                 }
                 try { ws.close(1000, "bye"); } catch (Exception ignored) { }
                 if (!running) break;
@@ -183,6 +242,15 @@ public class GlassesLive {
     private void frameLoop(int src) {
         long gap = src == 1 ? 3000 : 6000;
         while (running) {
+            if (core.prefs.getBoolean("liveSaver", true)) { // 요금 아끼기: 말을 시작할 때만 한 장
+                if (!frameWanted) { try { Thread.sleep(200); } catch (InterruptedException ignored) { } continue; }
+                frameWanted = false;
+                try {
+                    byte[] jpg = src == 1 ? UsbCam.capture(core.ctx, s -> { }) : core.ble.aixCapture();
+                    if (jpg != null && running && !closed && ready) sendImage(jpg);
+                } catch (Exception e) { core.log("라이브 화면 받기 실패: " + e.getMessage()); }
+                continue;
+            }
             try {
                 if (!closed && ready) {
                     byte[] jpg = src == 1 ? UsbCam.capture(core.ctx, s -> { }) : core.ble.aixCapture();
@@ -193,12 +261,38 @@ public class GlassesLive {
         }
     }
 
+    private void sendAudio(byte[] pcm) {
+        try {
+            WebSocket w = ws;
+            if (w != null && w.queueSize() < 64000) w.send(new JSONObject().put("realtimeInput", new JSONObject().put("audio", new JSONObject()
+                    .put("data", Base64.encodeToString(pcm, Base64.NO_WRAP)).put("mimeType", "audio/pcm;rate=16000"))).toString());
+        } catch (Exception ignored) { }
+    }
+
+    /** 말 안 할 때는 아주 작게 줄인 소리만 (서버가 '조용함'으로 알아듣게) */
+    private static byte[] quiet(byte[] pcm) {
+        byte[] o = new byte[pcm.length];
+        for (int i = 0; i + 1 < pcm.length; i += 2) {
+            int v = (short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8)) / 40;
+            o[i] = (byte) v; o[i + 1] = (byte) (v >> 8);
+        }
+        return o;
+    }
+
     private void sendImage(byte[] jpg) {
         try {
             WebSocket w = ws;
             if (w != null) w.send(new JSONObject().put("realtimeInput", new JSONObject().put("video", new JSONObject()
                     .put("data", Base64.encodeToString(jpg, Base64.NO_WRAP)).put("mimeType", "image/jpeg"))).toString());
         } catch (Exception ignored) { }
+    }
+
+    private JSONObject gen() throws org.json.JSONException {
+        JSONObject g = new JSONObject().put("responseModalities", new JSONArray().put(audioOut ? "AUDIO" : "TEXT"));
+        String v = core.prefs.getString("liveVoice", "");
+        if (audioOut && !v.isEmpty() && !noVoice)
+            g.put("speechConfig", new JSONObject().put("voiceConfig", new JSONObject().put("prebuiltVoiceConfig", new JSONObject().put("voiceName", v))));
+        return g;
     }
 
     private boolean connect(String model, String sys) throws InterruptedException {
@@ -212,7 +306,10 @@ public class GlassesLive {
                 try {
                     JSONObject s = new JSONObject()
                             .put("model", "models/" + model)
-                            .put("generationConfig", new JSONObject().put("responseModalities", new JSONArray().put(audioOut ? "AUDIO" : "TEXT")))
+                            .put("generationConfig", gen())
+                            .put("realtimeInputConfig", new JSONObject().put("automaticActivityDetection", new JSONObject()
+                                    .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH").put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                                    .put("prefixPaddingMs", 200).put("silenceDurationMs", 300)))
                             .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sys))))
                             .put("inputAudioTranscription", new JSONObject())
                             .put("contextWindowCompression", new JSONObject().put("slidingWindow", new JSONObject()));
@@ -232,7 +329,12 @@ public class GlassesLive {
             }
         });
         setup.await(15, TimeUnit.SECONDS);
-        if (!ready) { core.log("라이브 연결 실패: " + err[0]); try { ws.cancel(); } catch (Exception ignored) { } return false; }
+        if (!ready) {
+            core.log("라이브 연결 실패: " + err[0]);
+            try { ws.cancel(); } catch (Exception ignored) { }
+            if (!noVoice && audioOut && !core.prefs.getString("liveVoice", "").isEmpty()) { noVoice = true; core.log("목소리 설정 없이 다시 연결해요"); return connect(model, sys); }
+            return false;
+        }
         core.log("라이브 연결됨 (" + model + ")");
         return true;
     }
@@ -246,12 +348,14 @@ public class GlassesLive {
             JSONObject sc = j.optJSONObject("serverContent");
             if (sc == null) return;
             if (sc.optBoolean("interrupted") && player != null) { // 사용자가 말을 끊으면 AI 목소리 멈춤
-                try { player.pause(); player.flush(); player.play(); written = (player.getPlaybackHeadPosition() & 0xFFFFFFFFL) * 2; } catch (Exception ignored) { }
+                try { player.pause(); player.flush(); player.play(); written = 0; } catch (Exception ignored) { }
+                playEndAt = 0;
             }
             JSONObject in = sc.optJSONObject("inputTranscription");
-            if (in != null) me.append(in.optString("text"));
+            if (in != null) { me.append(in.optString("text")); heardAt = System.currentTimeMillis(); }
             JSONObject turn = sc.optJSONObject("modelTurn");
             if (turn != null) {
+                if (endAt > 0) { core.log("🤖 대답 시작 (말 끝나고 " + String.format(java.util.Locale.US, "%.1f", (System.currentTimeMillis() - endAt) / 1000.0) + "초)"); endAt = 0; }
                 flushMe();
                 JSONArray parts = turn.optJSONArray("parts");
                 if (parts != null) for (int i = 0; i < parts.length(); i++) {
@@ -264,6 +368,8 @@ public class GlassesLive {
                         byte[] pcm = Base64.decode(inline.optString("data"), Base64.DEFAULT);
                         player.write(pcm, 0, pcm.length);
                         written += pcm.length;
+                        long now = System.currentTimeMillis(), ms = pcm.length * 1000L / 48000; // 24kHz·16비트
+                        playEndAt = Math.max(now, playEndAt) + ms + 60;
                     }
                 }
             }
@@ -299,15 +405,11 @@ public class GlassesLive {
 
     private long written = 0, quietUntil = 0;
 
-    /** AI 목소리(또는 휴대폰 TTS)가 아직 나오는 중이면 true (끝난 뒤 0.6초까지) */
+    /** AI 목소리(또는 휴대폰 TTS)가 아직 나오는 중이면 true (끝난 뒤 0.12초까지). 재생 위치 대신 시간으로 계산해서 두 번째 대답부터 귀가 막히는 일이 없게 */
     boolean aiSpeaking() {
-        if (core.isSpeaking()) { quietUntil = System.currentTimeMillis() + 600; return true; }
-        if (player == null) return System.currentTimeMillis() < quietUntil;
         long now = System.currentTimeMillis();
-        try {
-            long played = player.getPlaybackHeadPosition() & 0xFFFFFFFFL;
-            if (written / 2 > played + 480) { quietUntil = now + 600; return true; }
-        } catch (Exception ignored) { }
+        if (core.isSpeaking()) { quietUntil = now + 600; return true; }
+        if (now < playEndAt + 120) return true;
         return now < quietUntil;
     }
 
@@ -320,6 +422,6 @@ public class GlassesLive {
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
                 .setBufferSizeInBytes(rate * 2 * 2).setTransferMode(AudioTrack.MODE_STREAM).build();
         player.play();
-        written = 0;
+        written = 0; playEndAt = 0; noVoice = false;
     }
 }
