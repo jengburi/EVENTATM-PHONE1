@@ -108,6 +108,12 @@ const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, 'http://x');
     if (u.pathname === '/') return json(res, 200, { ok: true, name: '쟁부리 AI 전화 서버', ready: !!(E.TWILIO_ACCOUNT_SID && E.TWILIO_AUTH_TOKEN && E.TWILIO_FROM && E.GEMINI_API_KEY && E.APP_TOKEN) });
+    if (u.pathname === '/twiml') { // Twilio가 읽어 가는 주소 (통화 id 자체가 비밀번호 역할)
+      const c = calls.get(u.searchParams.get('id'));
+      res.writeHead(200, { 'Content-Type': 'text/xml' });
+      if (!c) return res.end('<Response><Hangup/></Response>');
+      return res.end(`<?xml version="1.0" encoding="UTF-8"?><Response><Connect><Stream url="wss://${c.host}/media"><Parameter name="id" value="${c.id}"/></Stream></Connect></Response>`);
+    }
     if (!authed(req)) return json(res, 401, { error: '서버 비밀번호(APP_TOKEN)가 맞지 않아요' });
 
     if (req.method === 'POST' && u.pathname === '/call') {
@@ -124,9 +130,10 @@ const server = http.createServer(async (req, res) => {
         greet: String(b.greet || '(전화가 연결됐어. 규칙대로 첫마디를 말해.)').slice(0, 500), voice: b.voice || E.GEMINI_VOICE || 'Kore' };
       calls.set(id, c);
       const host = req.headers['x-forwarded-host'] || req.headers.host;
-      const twiml = `<Response><Connect><Stream url="wss://${host}/media"><Parameter name="id" value="${id}"/></Stream></Connect></Response>`;
+      c.host = host;
       try {
-        const r = await twilio('/Calls.json', { To: to, From: E.TWILIO_FROM, Twiml: twiml, TimeLimit: String(MAX_SEC) });
+        // 체험판은 Twiml·TimeLimit 같은 옵션을 막아서, 상대가 받으면 Twilio가 /twiml 주소를 읽어 가게 함 (3분 제한은 서버가 직접 끊음)
+        const r = await twilio('/Calls.json', { To: to, From: E.TWILIO_FROM, Url: `https://${host}/twiml?id=${id}`, Method: 'POST' });
         c.callSid = r.sid; log('전화 걸기', id, mask(to));
         return json(res, 200, { id });
       } catch (e) { c.status = 'failed'; c.reason = e.message; return json(res, 502, { error: e.message }); }
