@@ -1879,13 +1879,21 @@ public class AiCamActivity extends Activity {
         new Thread(() -> {
             String tr = "", reason = "";
             try {
+                int netFails = 0;
                 org.json.JSONObject r = callApi("POST", "/call", new org.json.JSONObject().put("to", phone).put("sys", sys)
                         .put("voice", prefs.getString("liveVoice", "").isEmpty() ? "Kore" : prefs.getString("liveVoice", "")));
                 id[0] = r.getString("id");
                 long t0 = System.currentTimeMillis();
                 while (System.currentTimeMillis() - t0 < 300000) {
                     Thread.sleep(1500);
-                    org.json.JSONObject o = callApi("GET", "/result?id=" + id[0], null);
+                    org.json.JSONObject o;
+                    try { o = callApi("GET", "/result?id=" + id[0], null); netFails = 0; }
+                    catch (Exception ne) { // 휴대폰 인터넷이 잠깐 끊겨도 통화는 계속되니 다시 물어봄
+                        if (++netFails > 20) throw ne;
+                        final String msg = "📶 서버 연결이 잠깐 끊겼어요, 다시 확인 중… (" + netFails + ")";
+                        runOnUiThread(() -> tv.setText(msg));
+                        continue;
+                    }
                     StringBuilder sb = new StringBuilder();
                     org.json.JSONArray a = o.optJSONArray("transcript");
                     for (int i = 0; a != null && i < a.length(); i++) {
