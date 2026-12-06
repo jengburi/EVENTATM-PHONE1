@@ -770,18 +770,18 @@ public class AiCamActivity extends Activity {
         claudeModelEdit.setText(prefs.getString("claudeModel", ""));
         cf.addView(text("claude-opus-5-5 (기본) · claude-sonnet-5-5 · claude-haiku-5-5 (가장 빠르고 저렴)", 12, SUB, false));
         updateClaude();
-        LinearLayout kf = fold(st, "map", T_GREEN, "카카오 API 키", "전화 예약의 '근처 가게 찾기'에 써요", false);
-        kf.addView(text("developers.kakao.com → 내 애플리케이션 → 앱 키의 'REST API 키'를 넣어 주세요. 카카오맵 사용 설정을 켜야 해요. 이 기기에만 저장돼요.", 12, SUB, false));
-        kakaoEdit = edit(kf);
+        LinearLayout kakF = fold(st, "map", T_GREEN, "카카오 API 키", "전화 예약의 '근처 가게 찾기'에 써요", false);
+        kakF.addView(text("developers.kakao.com → 내 애플리케이션 → 앱 키의 'REST API 키'를 넣어 주세요. 카카오맵 사용 설정을 켜야 해요. 이 기기에만 저장돼요.", 12, SUB, false));
+        kakaoEdit = edit(kakF);
         kakaoEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         kakaoEdit.setText(prefs.getString("kakaoKey", ""));
-        LinearLayout kr = row(kf);
-        smallBtn(kr, "붙여넣기").setOnClickListener(v -> {
+        LinearLayout kakR = row(kakF);
+        smallBtn(kakR, "붙여넣기").setOnClickListener(v -> {
             android.content.ClipboardManager cb = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             if (cb.hasPrimaryClip() && cb.getPrimaryClip().getItemCount() > 0) kakaoEdit.setText(String.valueOf(cb.getPrimaryClip().getItemAt(0).coerceToText(this)).trim());
         });
-        smallBtn(kr, "저장").setOnClickListener(v -> { saveKey(); toast("저장했어요"); });
-        smallBtn(kr, "테스트").setOnClickListener(v -> { saveKey(); new Thread(() -> {
+        smallBtn(kakR, "저장").setOnClickListener(v -> { saveKey(); toast("저장했어요"); });
+        smallBtn(kakR, "테스트").setOnClickListener(v -> { saveKey(); new Thread(() -> {
             try { int n = Kakao.search(prefs.getString("kakaoKey", ""), "서울역", null, null).size(); runOnUiThread(() -> toast("카카오 키 정상 (검색 " + n + "건)")); }
             catch (Exception e) { runOnUiThread(() -> toast(e.getMessage())); }
         }).start(); });
