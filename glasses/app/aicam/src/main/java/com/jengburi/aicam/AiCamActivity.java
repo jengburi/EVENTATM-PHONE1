@@ -649,7 +649,30 @@ public class AiCamActivity extends Activity {
         lm.addView(label("주변 소음 (내 말을 알아듣는 기준)"));
         chips(lm, LiveSession.SENS_NAMES, 3, prefs.getInt("liveSens", 1), i -> { prefs.edit().putInt("liveSens", i).apply(); toast("주변 소음: " + LiveSession.SENS_NAMES[i] + " (다음 라이브부터)"); });
         lm.addView(label("조용한 곳: 작게 말해도 알아들어요 · 시끄러운 곳: 막대가 더 많이 올라가야 말로 쳐요 (TV·사람 소리 무시)"));
-        smallBtn(row(lm), "다시 고르기").setOnClickListener(v -> {
+        sw(lm, "요금 아끼기 (말할 때만 소리·화면 보내기)", "liveSaver", true);
+        LinearLayout lmRow = row(lm);
+        smallBtn(lmRow, "모델 직접 고르기").setOnClickListener(v -> {
+            toast("모델 목록을 불러오는 중…");
+            new Thread(() -> {
+                try {
+                    java.util.List<String> ms = LiveSession.listModels(prefs.getString("key", ""));
+                    String[] items = new String[ms.size() + 1];
+                    items[0] = "자동 (앱이 알아서 고름)";
+                    for (int i = 0; i < ms.size(); i++) items[i + 1] = ms.get(i) + "\n   " + LiveSession.modelHint(ms.get(i));
+                    runOnUiThread(() -> new android.app.AlertDialog.Builder(this).setTitle("라이브 모델 고르기")
+                            .setItems(items, (d, w) -> {
+                                prefs.edit().putString("liveModelPick", w == 0 ? "" : ms.get(w - 1)).apply();
+                                if (w == 0) LiveSession.resetModel(prefs);
+                                lmName.setText(LiveSession.currentModel(this, prefs));
+                                toast("다음 라이브부터 적용돼요");
+                            }).setNegativeButton("닫기", null).show());
+                } catch (Exception e) {
+                    runOnUiThread(() -> toast("모델 목록을 못 불러왔어요: " + e.getMessage()));
+                }
+            }).start();
+        });
+        smallBtn(lmRow, "다시 고르기").setOnClickListener(v -> {
+            prefs.edit().remove("liveModelPick").apply();
             LiveSession.resetModel(prefs);
             lmName.setText(LiveSession.currentModel(this, prefs));
             toast("다음 라이브 때 가장 알맞은 모델을 새로 골라요");

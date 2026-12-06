@@ -70,11 +70,37 @@ public class LiveSession {
 
     /** 설정 화면용: 지금 쓰는 라이브 모델 (아직 안 골랐으면 "자동") */
     public static String currentModel(Context c, SharedPreferences p) {
+        String fixed = p.getString("liveModelPick", "");
+        if (!fixed.isEmpty()) return fixed + " (직접 고름)";
         String m = p.getString("liveModel", "");
         return m.isEmpty() || p.getInt("liveModelVer", -1) != appVer(c) ? "자동 (다음 라이브 때 골라요)" : m;
     }
     /** 설정 화면용: 다음 라이브 때 모델을 새로 고르기 */
     public static void resetModel(SharedPreferences p) { p.edit().remove("liveModel").remove("liveModelVer").apply(); }
+
+    /** 설정 화면용: 이 키로 쓸 수 있는 라이브 모델 목록 (네트워크 — 백그라운드에서 부르기) */
+    public static java.util.List<String> listModels(String key) throws Exception {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200").openConnection();
+        c.setRequestProperty("x-goog-api-key", key.trim());
+        java.io.InputStream in = c.getInputStream();
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        byte[] b = new byte[8192]; int n;
+        while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+        JSONArray arr = new JSONObject(bo.toString("UTF-8")).getJSONArray("models");
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject m = arr.getJSONObject(i);
+            String name = m.optString("name").replace("models/", "");
+            if (String.valueOf(m.optJSONArray("supportedGenerationMethods")).contains("bidiGenerateContent") && name.contains("gemini")) out.add(name);
+        }
+        java.util.Collections.sort(out, (a, z) -> score(z) - score(a));
+        return out;
+    }
+    /** 모델 설명 (설정 화면 목록용) */
+    public static String modelHint(String name) {
+        return name.contains("audio") ? "자연스러운 목소리 · 비쌈" : "글자로 대답 → 휴대폰이 읽어 줌 · 저렴";
+    }
 
     /** 모델 점수: 목소리 대답(native-audio) > 정식(GA) > 최신. preview/exp 는 뒤로. */
     static int score(String name) {
@@ -88,6 +114,8 @@ public class LiveSession {
 
     /** Live 를 지원하는 모델 (목소리로 대답하는 정식 모델 우선). 앱 버전이 바뀌면 다시 고름. */
     String findModel() {
+        String fixed = prefs.getString("liveModelPick", "");
+        if (!fixed.isEmpty()) { log.log("라이브 모델 (직접 고름): " + fixed); return fixed; }
         String saved = prefs.getString("liveModel", "");
         if (!saved.isEmpty() && prefs.getInt("liveModelVer", -1) == appVer(ctx)) return saved;
         try {
@@ -176,8 +204,9 @@ public class LiveSession {
             manualFailed = false; manual = localVad && prefs.getBoolean("liveManual", false); pendingEnds = 0;
             endMs = 500;
             log.log(manual ? "🎤 말 끝 판단: 휴대폰이 직접 (실험)" : localVad ? "🎤 말 끝 판단: 서버 + 휴대폰이 '말 끝' 알려 주기 (막대 1~2칸으로 0.5초)" : "🎤 말 끝 판단: 서버");
+            saver = prefs.getBoolean("liveSaver", true); frameWanted = true;
             int vi = java.util.Arrays.asList(VOICE_IDS).indexOf(prefs.getString("liveVoice", ""));
-            log.log("라이브 시작 (앱 " + appVerName(ctx) + " · 목소리 " + (vi < 0 ? "기본" : VOICE_NAMES[vi]) + ")");
+            log.log("라이브 시작 (앱 " + appVerName(ctx) + " · 목소리 " + (vi < 0 ? "기본" : VOICE_NAMES[vi]) + (saver ? " · 요금 아끼기" : "") + ")");
             log.log("🎤 주변 소음 설정: " + SENS_NAMES[sens] + " (소리 " + (int) voiceMin + " 넘으면 말로 인식)");
             talking = false; noise = 0; voicedRun = 0; pre.clear(); // 휴대폰·블루투스 마이크는 키우지 않음 (키우면 AI 목소리까지 크게 들어감)
             while (running) {
@@ -289,11 +318,12 @@ public class LiveSession {
                         if (voiced && ++voicedRun >= 2) {
                             talking = true; activity = false; lastVoice = now; talkStart = now; voicedTotal = 2;
                             log.log("🎤 말 시작 (소리 " + (int) level + " / 기준 " + (int) th + ")");
+                            frameWanted = true;
                             if (gate) { for (byte[] b0 : pre) sendAudio(b0); pre.clear(); }
                         } else {
                             if (!voiced) voicedRun = 0;
                             WebSocket wg = ws;
-                            if (gate && (wg == null || wg.queueSize() < 64000)) sendAudio(muted ? pcm : quiet(buf, n, level)); // AI 말하는 중엔 완전 0 (작게라도 AI 목소리를 보내면 내 말로 적힘) // 완전 0 은 '소리 끊김'으로 여겨서 서버가 계속 기다림 → 아주 작은 진짜 소리로
+                            if (gate && (!saver || now - lastVoice < 2500) && (wg == null || wg.queueSize() < 64000)) sendAudio(muted ? pcm : quiet(buf, n, level)); // AI 말하는 중엔 완전 0 (작게라도 AI 목소리를 보내면 내 말로 적힘) // 완전 0 은 '소리 끊김'으로 여겨서 서버가 계속 기다림 → 아주 작은 진짜 소리로
                         }
                     } else {
                         if (voiced) { lastVoice = now; voicedTotal++; }
@@ -473,6 +503,7 @@ public class LiveSession {
     static final double BARGE_RMS = 6000;
     private int loud, readErr, micTick, voicedRun;
     private boolean localVad, talking, manual, manualFailed, activity;
+    private volatile boolean saver = true, frameWanted = false;
     static final int MISS_MS = 8000; // 서버가 내 말을 적은 글은 대답과 같이 늦게 오는 경우가 많아서 넉넉히
     private volatile long heardAt = 0, endTalkStart = 0;
     private volatile int msgCount = 0; private volatile boolean gotFirst;
@@ -551,6 +582,17 @@ public class LiveSession {
                     WebSocket w0 = ws;
                     long q0 = w0 != null ? w0.queueSize() : 0;
                     // 인터넷 올리기가 밀려 있거나, 내가 말하는 중·대답 기다리는 중이면 사진은 건너뜀 (목소리가 먼저)
+                    if (saver) {
+                        // 요금 아끼기: 말을 시작할 때만 그 순간 화면 한 장
+                        if (ready && !closed && frameWanted && q0 < 16000) {
+                            frameWanted = false;
+                            byte[] jpg = small(cam.snapshot(70));
+                            if (jpg != null) sendJson(new JSONObject().put("realtimeInput", new JSONObject().put("video", new JSONObject()
+                                    .put("data", Base64.encodeToString(jpg, Base64.NO_WRAP)).put("mimeType", "image/jpeg"))).toString());
+                        }
+                        Thread.sleep(200);
+                        continue;
+                    }
                     if (ready && !closed && q0 < 16000 && !talking && endAt == 0) {
                         byte[] jpg = small(cam.snapshot(70));
                         if (jpg != null) {
