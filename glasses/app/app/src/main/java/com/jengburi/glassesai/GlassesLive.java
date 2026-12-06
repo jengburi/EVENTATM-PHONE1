@@ -89,7 +89,7 @@ public class GlassesLive {
                 if (name.contains("audio")) { if (audio == null || name.compareTo(audio) > 0) audio = name; }
                 else if (text == null || name.compareTo(text) > 0) text = name;
             }
-            boolean cheap = core.prefs.getBoolean("liveCheap", false);
+
             String pick = cheap ? (text != null ? text : audio) : (audio != null ? audio : text);
             core.log("라이브 모델: " + pick);
             return pick;
