@@ -107,7 +107,7 @@ function authed(req) {
 const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, 'http://x');
-    if (u.pathname === '/') return json(res, 200, { ok: true, name: '쟁부리 AI 전화 서버', ver: 4, ready: !!(E.TWILIO_ACCOUNT_SID && E.TWILIO_AUTH_TOKEN && E.TWILIO_FROM && E.GEMINI_API_KEY && E.APP_TOKEN) });
+    if (u.pathname === '/') return json(res, 200, { ok: true, name: '쟁부리 AI 전화 서버', ver: 5, ready: !!(E.TWILIO_ACCOUNT_SID && E.TWILIO_AUTH_TOKEN && E.TWILIO_FROM && E.GEMINI_API_KEY && E.APP_TOKEN) });
     if (u.pathname === '/twiml') { // Twilio가 읽어 가는 주소 (통화 id 자체가 비밀번호 역할)
       const c = calls.get(u.searchParams.get('id'));
       log('Twilio가 대본 읽어 감', req.method, c ? c.id : '없는 통화');
@@ -153,7 +153,16 @@ const server = http.createServer(async (req, res) => {
       if (!c) return json(res, 404, { error: '없는 통화예요' });
       if (c.callSid && c.status !== 'done' && !c.ws) { // 아직 안 받음: Twilio 상태 확인
         try { const s = await twilio(`/Calls/${c.callSid}.json`); c.twStatus = s.status;
-          if (['busy', 'no-answer', 'failed', 'canceled', 'completed'].includes(s.status)) { c.status = 'done'; c.reason = c.reason || s.status; }
+          if (['busy', 'no-answer', 'failed', 'canceled', 'completed'].includes(s.status)) {
+            c.status = 'done'; c.reason = c.reason || s.status;
+            // 끊긴 이유: Twilio가 통화마다 남기는 오류 기록을 꺼내 옴 (체험판도 됨)
+            try {
+              const nt = await twilio(`/Calls/${c.callSid}/Notifications.json`);
+              const msgs = (nt.notifications || []).map(x => `오류 ${x.error_code}: ${decodeURIComponent(String(x.message_text || '').replace(/\+/g, ' ')).slice(0, 200)}`);
+              if (msgs.length) { c.reason += ' / ' + msgs.join(' / '); log('Twilio 오류 기록', c.id, msgs.join(' | ')); }
+              else log('Twilio 오류 기록 없음', c.id, s.status, '통화 ' + (s.duration || 0) + '초');
+            } catch (e) { log('오류 기록 못 읽음', e.message); }
+          }
         } catch (e) { }
       }
       return json(res, 200, { status: c.status, twStatus: c.twStatus || '', reason: c.reason || '', transcript: c.transcript });
