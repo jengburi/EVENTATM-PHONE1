@@ -1,0 +1,22 @@
+# 쟁부리 AI 전화 서버 (Render Blueprint)
+services:
+  - type: web
+    name: jengburi-call
+    runtime: node
+    plan: free
+    branch: ccr-7a3dd3cc-lud3j5
+    rootDir: glasses/call-server
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /
+    envVars:
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_FROM
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: APP_TOKEN
+        generateValue: true
