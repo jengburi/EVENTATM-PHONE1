@@ -70,7 +70,7 @@ async function twilio(path, params) {
     body: params ? new URLSearchParams(params).toString() : undefined,
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(`Twilio ${r.status}: ${j.message || ''}`);
+  if (!r.ok) throw new Error(`Twilio ${r.status}${j.code ? ' (' + j.code + ')' : ''}: ${j.message || ''}`);
   return j;
 }
 function hangup(c, why) {
@@ -107,7 +107,7 @@ function authed(req) {
 const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, 'http://x');
-    if (u.pathname === '/') return json(res, 200, { ok: true, name: '쟁부리 AI 전화 서버', ready: !!(E.TWILIO_ACCOUNT_SID && E.TWILIO_AUTH_TOKEN && E.TWILIO_FROM && E.GEMINI_API_KEY && E.APP_TOKEN) });
+    if (u.pathname === '/') return json(res, 200, { ok: true, name: '쟁부리 AI 전화 서버', ver: 3, ready: !!(E.TWILIO_ACCOUNT_SID && E.TWILIO_AUTH_TOKEN && E.TWILIO_FROM && E.GEMINI_API_KEY && E.APP_TOKEN) });
     if (u.pathname === '/twiml') { // Twilio가 읽어 가는 주소 (통화 id 자체가 비밀번호 역할)
       const c = calls.get(u.searchParams.get('id'));
       res.writeHead(200, { 'Content-Type': 'text/xml' });
@@ -133,7 +133,15 @@ const server = http.createServer(async (req, res) => {
       c.host = host;
       try {
         // 체험판은 Twiml·TimeLimit 같은 옵션을 막아서, 상대가 받으면 Twilio가 /twiml 주소를 읽어 가게 함 (3분 제한은 서버가 직접 끊음)
-        const r = await twilio('/Calls.json', { To: to, From: E.TWILIO_FROM, Url: `https://${host}/twiml?id=${id}`, Method: 'POST' });
+        const twimlUrl = `https://${host}/twiml?id=${id}`;
+        const inline = `<Response><Connect><Stream url="wss://${host}/media"><Parameter name="id" value="${id}"/></Stream></Connect></Response>`;
+        const tries = [{ Url: twimlUrl }, { Url: twimlUrl, Method: 'GET' }, { Twiml: inline }];
+        let r = null, lastErr = null;
+        for (const t of tries) {
+          try { r = await twilio('/Calls.json', Object.assign({ To: to, From: E.TWILIO_FROM }, t)); log('전화 요청 방식', Object.keys(t).join('+')); break; }
+          catch (e) { lastErr = e; log('전화 요청 거절', Object.keys(t).join('+'), e.message); if (!/^Twilio 400/.test(e.message)) break; }
+        }
+        if (!r) throw lastErr;
         c.callSid = r.sid; log('전화 걸기', id, mask(to));
         return json(res, 200, { id });
       } catch (e) { c.status = 'failed'; c.reason = e.message; return json(res, 502, { error: e.message }); }
