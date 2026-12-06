@@ -107,13 +107,13 @@ function authed(req) {
 const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, 'http://x');
-    if (u.pathname === '/') return json(res, 200, { ok: true, name: '쟁부리 AI 전화 서버', ver: 5, ready: !!(E.TWILIO_ACCOUNT_SID && E.TWILIO_AUTH_TOKEN && E.TWILIO_FROM && E.GEMINI_API_KEY && E.APP_TOKEN) });
+    if (u.pathname === '/') return json(res, 200, { ok: true, name: '쟁부리 AI 전화 서버', ver: 6, ready: !!(E.TWILIO_ACCOUNT_SID && E.TWILIO_AUTH_TOKEN && E.TWILIO_FROM && E.GEMINI_API_KEY && E.APP_TOKEN) });
     if (u.pathname === '/twiml') { // Twilio가 읽어 가는 주소 (통화 id 자체가 비밀번호 역할)
       const c = calls.get(u.searchParams.get('id'));
       log('Twilio가 대본 읽어 감', req.method, c ? c.id : '없는 통화');
       res.writeHead(200, { 'Content-Type': 'text/xml' });
       if (!c) return res.end('<Response><Hangup/></Response>');
-      return res.end(`<?xml version="1.0" encoding="UTF-8"?><Response><Connect><Stream url="wss://${c.host}/media"><Parameter name="id" value="${c.id}"/></Stream></Connect></Response>`);
+      return res.end(`<?xml version="1.0" encoding="UTF-8"?><Response><Say language="ko-KR">AI 비서를 연결할게요.</Say><Connect><Stream url="wss://${c.host}/media"><Parameter name="id" value="${c.id}"/></Stream></Connect></Response>`);
     }
     if (!authed(req)) return json(res, 401, { error: '서버 비밀번호(APP_TOKEN)가 맞지 않아요' });
 
@@ -160,7 +160,16 @@ const server = http.createServer(async (req, res) => {
               const nt = await twilio(`/Calls/${c.callSid}/Notifications.json`);
               const msgs = (nt.notifications || []).map(x => `오류 ${x.error_code}: ${decodeURIComponent(String(x.message_text || '').replace(/\+/g, ' ')).slice(0, 200)}`);
               if (msgs.length) { c.reason += ' / ' + msgs.join(' / '); log('Twilio 오류 기록', c.id, msgs.join(' | ')); }
-              else log('Twilio 오류 기록 없음', c.id, s.status, '통화 ' + (s.duration || 0) + '초');
+              else {
+                log('Twilio 오류 기록 없음(아직)', c.id, s.status, '통화 ' + (s.duration || 0) + '초');
+                const sid = c.callSid, cid = c.id;
+                for (const wait of [10000, 40000]) setTimeout(async () => { // 오류 기록은 조금 늦게 생길 때가 있음
+                  try { const n2 = await twilio(`/Calls/${sid}/Notifications.json`);
+                    const m2 = (n2.notifications || []).map(x => `오류 ${x.error_code}: ${decodeURIComponent(String(x.message_text || '').replace(/\+/g, ' ')).slice(0, 300)}`);
+                    log('Twilio 오류 기록 (' + wait / 1000 + '초 뒤)', cid, m2.length ? m2.join(' | ') : '없음');
+                  } catch (e) { log('오류 기록 못 읽음', e.message); }
+                }, wait);
+              }
             } catch (e) { log('오류 기록 못 읽음', e.message); }
           }
         } catch (e) { }
