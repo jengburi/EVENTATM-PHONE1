@@ -90,7 +90,7 @@ public class AiCamActivity extends Activity {
     private volatile boolean autoShoot;
     private int clips = 0;
     static final int[] CLIP_SEC = {5, 7, 10, 15};
-    private EditText keyEdit, modelEdit, claudeKeyEdit, claudeModelEdit, kakaoEdit;
+    private EditText keyEdit, modelEdit, claudeKeyEdit, claudeModelEdit, kakaoEdit, callSrvEdit, callTokEdit;
     private TextView claudeStatus;
     private final StringBuilder logBuf = new StringBuilder();
     private final List<TextView> modeChips = new ArrayList<>();
@@ -789,6 +789,19 @@ public class AiCamActivity extends Activity {
         smallBtn(kakR, "테스트").setOnClickListener(v -> { saveKey(); new Thread(() -> {
             try { int n = Kakao.search(prefs.getString("kakaoKey", ""), "서울역", null, null).size(); runOnUiThread(() -> toast("카카오 키 정상 (검색 " + n + "건)")); }
             catch (Exception e) { runOnUiThread(() -> toast(e.getMessage())); }
+        }).start(); });
+        LinearLayout svf = fold(st, "chat", T_BLUE, "AI 전화 서버 (Twilio)", "휴대폰 하나로 AI가 직접 전화 걸기", false);
+        svf.addView(text("직접 올린 쟁부리 전화 서버 주소와 서버 비밀번호(APP_TOKEN)를 넣어 주세요. 이 기기에만 저장돼요.", 12, SUB, false));
+        svf.addView(label("서버 주소 (예: https://xxxx.onrender.com)"));
+        callSrvEdit = edit(svf); callSrvEdit.setText(prefs.getString("callServer", ""));
+        svf.addView(label("서버 비밀번호"));
+        callTokEdit = edit(svf); callTokEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        callTokEdit.setText(prefs.getString("callToken", ""));
+        LinearLayout svr = row(svf);
+        smallBtn(svr, "저장").setOnClickListener(v -> { saveKey(); toast("저장했어요"); });
+        smallBtn(svr, "연결 확인").setOnClickListener(v -> { saveKey(); new Thread(() -> {
+            try { org.json.JSONObject o = callApi("GET", "/", null); runOnUiThread(() -> toast(o.optBoolean("ready") ? "서버 정상 · 키 설정 다 됐어요" : "서버는 켜졌는데 키 설정이 덜 됐어요")); }
+            catch (Exception e) { runOnUiThread(() -> toast("서버 연결 실패: " + e.getMessage())); }
         }).start(); });
         LinearLayout lg = fold(st, "meeting", T_ORANGE, "진행 기록", "문제 생기면 캡처", false);
         logView = text("", 12, SUB, false);
@@ -1726,8 +1739,9 @@ public class AiCamActivity extends Activity {
                         + "\n② 가게가 받으면 [AI 통화 시작]을 누르세요. AI가 이 기기 스피커로 말해요."
                         + "\n③ 통화가 끝나면 휴대폰 전화는 직접 끊어 주세요. (최대 3분)"
                         + "\n\n※ 안드로이드는 통화 중에 앱이 통화 소리를 못 듣게 막아서, 전화는 다른 휴대폰으로 걸어야 해요.")
-                .setPositiveButton("AI 통화 시작", (x, y) -> reserveCall(v, altOk))
-                .setNeutralButton("번호 복사", (x, y) -> {
+                .setPositiveButton("AI 통화 시작", (x, y) -> reserveCall(v, altOk, false))
+                .setNeutralButton(hasCallServer() ? "☁ 서버로 걸기" : "번호 복사", (x, y) -> {
+                    if (hasCallServer()) { reserveCall(v, altOk, true); return; }
                     android.content.ClipboardManager cb = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                     cb.setPrimaryClip(android.content.ClipData.newPlainText("가게 번호", v[1]));
                     toast("번호를 복사했어요. 다시 [예약 준비]를 눌러 이어서 하세요");
@@ -1735,7 +1749,7 @@ public class AiCamActivity extends Activity {
                 .setNegativeButton("취소", null).show();
     }
 
-    private void reserveCall(String[] v, boolean altOk) {
+    private void reserveCall(String[] v, boolean altOk, boolean viaServer) {
         if (liveOn()) { toast("라이브를 먼저 끝내 주세요"); return; }
         String pk = "resStore_" + v[1].replaceAll("[^0-9]", "");
         prefs.edit().putInt("resCount", prefs.getInt("resCount", 0) + 1).putInt(pk, prefs.getInt(pk, 0) + 1).apply();
@@ -1750,6 +1764,9 @@ public class AiCamActivity extends Activity {
                 + "- 상대가 AI 통화를 원하지 않으면 바로 '죄송합니다, 끊겠습니다'라고 해.\n"
                 + "- 자동 응답(ARS)이나 음성사서함이면 아무 말도 하지 마.\n"
                 + "- 용건이 끝나면 '감사합니다, 좋은 하루 되세요'로 마무리해. 가게 직원에게 말하는 것 말고 다른 말은 하지 마.";
+        if (viaServer) { serverCall("가게", v[0], v[1], sys + "\n(전화로 통화 중이야. 상대 목소리만 들려.)",
+                "다음은 AI가 가게에 예약 문의한 통화 녹취야. 결과를 한 줄로 요약해. 첫마디는 '예약됐어요', '예약 못 했어요', '다른 시간이 가능해요', '가게가 AI 통화를 거절했어요', '전화를 받지 않았어요' 중 하나로 시작하고, 시간·인원·특이사항을 짧게 붙여.\n\n",
+                v[2] + " " + v[3] + " " + v[4] + "명 " + v[5]); return; }
         aiPhoneCall("가게", v[0], sys,
                 "다음은 AI가 가게에 예약 문의한 통화 녹취야. 결과를 한 줄로 요약해. 첫마디는 '예약됐어요', '예약 못 했어요', '다른 시간이 가능해요', '가게가 AI 통화를 거절했어요', '전화를 받지 않았어요' 중 하나로 시작하고, 시간·인원·특이사항을 짧게 붙여.\n\n",
                 v[2] + " " + v[3] + " " + v[4] + "명 " + v[5]);
@@ -1799,6 +1816,91 @@ public class AiCamActivity extends Activity {
         }).start();
     }
 
+    private boolean hasCallServer() { return !prefs.getString("callServer", "").isEmpty() && !prefs.getString("callToken", "").isEmpty(); }
+
+    private org.json.JSONObject callApi(String method, String path, org.json.JSONObject body) throws Exception {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(prefs.getString("callServer", "") + path).openConnection();
+        c.setRequestMethod(method);
+        c.setConnectTimeout(60000); c.setReadTimeout(60000); // 무료 서버는 깨어나는 데 1분쯤 걸려요
+        c.setRequestProperty("X-App-Token", prefs.getString("callToken", ""));
+        if (body != null) {
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            c.getOutputStream().write(body.toString().getBytes("UTF-8"));
+        }
+        int code = c.getResponseCode();
+        java.io.InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        byte[] b = new byte[8192]; int n;
+        while (in != null && (n = in.read(b)) > 0) bo.write(b, 0, n);
+        String t = bo.toString("UTF-8");
+        org.json.JSONObject o;
+        try { o = new org.json.JSONObject(t); } catch (Exception e) { throw new Exception("서버 응답 " + code); }
+        if (code >= 400) throw new Exception(o.optString("error", "서버 오류 " + code));
+        return o;
+    }
+
+    /** ☁ 서버(Twilio)가 직접 전화를 걸고, 녹취를 받아와 요약 */
+    private void serverCall(String otherName, String title, String phone, String sys, String sumPrompt, String req) {
+        if (liveOn()) { toast("라이브를 먼저 끝내 주세요"); return; }
+        final String[] id = {null};
+        final boolean[] stop = {false};
+        TextView tv = text("☁ 서버가 " + phone + " 로 전화를 거는 중… (서버가 자고 있으면 1분쯤 걸려요)", 14, TXT, false);
+        tv.setPadding(dp(20), dp(12), dp(20), dp(12));
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(tv);
+        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this).setTitle("☁ AI 전화 · " + otherName).setView(sv)
+                .setCancelable(false).setNegativeButton("통화 끊기", null).create();
+        dlg.setOnShowListener(x -> dlg.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
+            stop[0] = true;
+            if (id[0] == null) { dlg.dismiss(); return; }
+            tv.setText(tv.getText() + "\n\n끊는 중…");
+            new Thread(() -> { try { callApi("POST", "/hangup?id=" + id[0], new org.json.JSONObject()); } catch (Exception ignored) { } }).start();
+        }));
+        dlg.show();
+        log("☁ 서버 전화 시작: " + title);
+        new Thread(() -> {
+            String tr = "", reason = "";
+            try {
+                org.json.JSONObject r = callApi("POST", "/call", new org.json.JSONObject().put("to", phone).put("sys", sys)
+                        .put("voice", prefs.getString("liveVoice", "").isEmpty() ? "Kore" : prefs.getString("liveVoice", "")));
+                id[0] = r.getString("id");
+                long t0 = System.currentTimeMillis();
+                while (System.currentTimeMillis() - t0 < 300000) {
+                    Thread.sleep(1500);
+                    org.json.JSONObject o = callApi("GET", "/result?id=" + id[0], null);
+                    StringBuilder sb = new StringBuilder();
+                    org.json.JSONArray a = o.optJSONArray("transcript");
+                    for (int i = 0; a != null && i < a.length(); i++) {
+                        org.json.JSONObject t = a.getJSONObject(i);
+                        sb.append("ai".equals(t.optString("who")) ? "AI: " : otherName + ": ").append(t.optString("text").trim()).append('\n');
+                    }
+                    tr = sb.toString().trim();
+                    String stTxt = "talking".equals(o.optString("status")) ? "📞 통화 중" : "🔔 신호 가는 중 " + o.optString("twStatus");
+                    final String show = stTxt + "\n\n" + tr;
+                    runOnUiThread(() -> tv.setText(show));
+                    if ("done".equals(o.optString("status")) || "failed".equals(o.optString("status"))) { reason = o.optString("reason"); break; }
+                }
+            } catch (Exception e) { reason = e.getMessage(); }
+            String result;
+            try {
+                if (tr.isEmpty()) {
+                    String rs = reason == null ? "" : reason;
+                    result = rs.contains("busy") ? "상대가 통화 중이었어요" : rs.contains("no-answer") ? "전화를 받지 않았어요"
+                            : rs.contains("Twilio") ? "서버가 전화를 못 걸었어요: " + rs : "대화가 없었어요 (" + rs + ")";
+                } else result = ask(sumPrompt + tr, null, null);
+            } catch (Exception e) { result = "통화는 끝났는데 요약을 못 했어요: " + e.getMessage(); }
+            final String r = result, fTr = tr;
+            session.add("☁ AI 전화 (" + title + ") → " + r + "\n" + tr);
+            saveReserveLog(new String[]{title, req}, r, tr);
+            runOnUiThread(() -> {
+                try { dlg.dismiss(); } catch (Exception ignored) { }
+                answer.setText("☁ " + r + "\n\n" + fTr);
+                if (ttsReady) { tts.setLanguage(Locale.KOREAN); tts.speak(r, TextToSpeech.QUEUE_FLUSH, null, "srv" + System.nanoTime()); }
+            });
+        }).start();
+    }
+
     /** 🧪 가족에게 연습 전화: 와이프·엄마 등 아는 사람에게 AI 통화를 미리 시험 (예약 횟수에 안 셈) */
     private void testCallForm() {
         if (key().isEmpty()) { toast("먼저 설정에서 Gemini API 키를 넣어 주세요"); return; }
@@ -1840,8 +1942,12 @@ public class AiCamActivity extends Activity {
                         + "\n② " + who + "가 받으면 [AI 통화 시작]을 누르세요."
                         + (kind == 0 ? "\n③ " + who + "에게 '가게 직원인 척 해 줘'라고 미리 말해 두면 좋아요." : "")
                         + "\n\n통화가 끝나면 휴대폰 전화는 직접 끊어 주세요. (최대 3분)")
-                .setPositiveButton("AI 통화 시작", (x, y) -> testCall(who, me, kind, msg))
-                .setNeutralButton("번호 복사", (x, y) -> {
+                .setPositiveButton("AI 통화 시작", (x, y) -> testCall(who, me, kind, msg, null))
+                .setNeutralButton(hasCallServer() ? "☁ 서버로 걸기" : "번호 복사", (x, y) -> {
+                    if (hasCallServer()) {
+                        if (phone.isEmpty()) { toast("서버로 걸려면 전화번호를 넣어 주세요"); testCallForm(); return; }
+                        testCall(who, me, kind, msg, phone); return;
+                    }
                     android.content.ClipboardManager cb = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                     cb.setPrimaryClip(android.content.ClipData.newPlainText("번호", phone));
                     toast("복사했어요. 다시 [🧪 연습 전화]를 눌러 이어서 하세요");
@@ -1849,7 +1955,7 @@ public class AiCamActivity extends Activity {
                 .setNegativeButton("취소", null).show();
     }
 
-    private void testCall(String who, String me, int kind, String msg) {
+    private void testCall(String who, String me, int kind, String msg, String serverPhone) {
         if (liveOn()) { toast("라이브를 먼저 끝내 주세요"); return; }
         String common = "규칙:\n- 짧고 다정한 한국어로, 한 번에 한 가지만 말해.\n"
                 + "- 결제·계좌·카드·주민번호 같은 정보는 절대 묻지도 말하지도 마.\n"
@@ -1872,7 +1978,8 @@ public class AiCamActivity extends Activity {
                     + (msg.isEmpty() ? "" : " 덧붙일 말: " + msg) + "\n" + common;
             sum = "다음은 AI 안부 전화 녹취야. 상대의 근황과 전해 달라고 한 말을 한 줄로 요약해.\n\n";
         }
-        aiPhoneCall(who, "연습_" + who, sys, sum, "연습 전화 " + msg);
+        if (serverPhone != null) serverCall(who, "연습_" + who, serverPhone, sys, sum, "연습 전화(서버) " + msg);
+        else aiPhoneCall(who, "연습_" + who, sys, sum, "연습 전화 " + msg);
     }
 
     /** 통화 녹취는 이 기기에만 저장 (앱 폴더/예약기록) */
@@ -2257,6 +2364,7 @@ public class AiCamActivity extends Activity {
     private void saveKey() {
         if (keyEdit == null) return;
         SharedPreferences.Editor e = prefs.edit().putString("key", keyEdit.getText().toString().replaceAll("\\s", "")).putString("model", modelEdit.getText().toString().trim());
+        if (callSrvEdit != null) e.putString("callServer", callSrvEdit.getText().toString().trim().replaceAll("/+$", "")).putString("callToken", callTokEdit.getText().toString().trim());
         if (kakaoEdit != null) e.putString("kakaoKey", kakaoEdit.getText().toString().replaceAll("\\s", ""));
         if (claudeKeyEdit != null) e.putString("claudeKey", Claude.cleanKey(claudeKeyEdit.getText().toString()))
                 .putString("claudeModel", claudeModelEdit.getText().toString().trim());
