@@ -161,7 +161,7 @@ public class AiCamActivity extends Activity {
         m.liveSys = "너는 통역사야. 웹캠 화면이 1초마다 들어와. 보이는 외국어 글자나 들리는 외국어를 자연스러운 한국어로 통역해 줘. 한국어로 말하면 상대 언어로 통역해.";
         m.askHint = "\"이 메뉴 뭐라고 써 있어?\""; modes.add(m);
 
-        m = new Mode("🚦", "운전 도우미", "신호 바뀜 · 앞차 출발을 소리로 알려 줘요 (판단은 직접!)", GREEN);
+        m = new Mode("🚦", "운전 도우미", "신호 바뀜 · 앞차 출발·가까워짐 · 차단기 열림을 소리로 (판단은 직접!)", GREEN);
         m.action = "지금 신호?"; m.actionPrompt = "운전석 앞을 비춘 화면이야. 앞쪽 신호등이 지금 무슨 색인지(빨강, 노랑, 초록, 좌회전 화살표), 앞차와의 거리가 어떤지 한 문장으로 짧게 말해 줘. 신호등이 안 보이면 안 보인다고 해. 출발하라는 말은 절대 하지 마.";
         m.speakAction = true;
         m.askHint = "\"지금 신호 뭐야?\""; modes.add(m);
@@ -1350,7 +1350,7 @@ public class AiCamActivity extends Activity {
         driveRow.setVisibility(View.GONE);
         col.addView(driveRow);
         LinearLayout r1 = row(driveRow);
-        View t = tile(r1, "🚦", "신호 알림 시작", "출발 전에 켜 두세요 · 소리로만 알려요", GREEN);
+        View t = tile(r1, "🚦", "신호 알림 시작", "신호·앞차·차단기를 소리로 알려요 · 출발 전에 켜 두세요", GREEN);
         driveLabel = (TextView) ((LinearLayout) t).getChildAt(1);
         t.setOnClickListener(v -> { if (driving) stopDrive(); else startDrive(); });
         driveState = text("", 22, TXT, true);
@@ -1358,6 +1358,8 @@ public class AiCamActivity extends Activity {
         driveState.setPadding(0, dp(10), 0, dp(4));
         driveRow.addView(driveState);
         sw(driveRow, "🚗 앞차 출발 알림", "driveLead", true);
+        sw(driveRow, "⚠️ 앞차와 가까워지면 알림", "driveClose", true);
+        sw(driveRow, "🚧 차단기가 열리면 알림 (주차장·톨게이트)", "driveGate", true);
         sw(driveRow, "🔔 알릴 때 '띵' 소리도", "driveBeep", true);
         sw(driveRow, "노란불·빨간불로 바뀔 때도 알리기", "driveRed", false);
         sw(driveRow, "🅿️ 주차장 기둥·구역 번호 자동으로 기억", "drivePark", true);
@@ -1445,13 +1447,14 @@ public class AiCamActivity extends Activity {
         String prevLight = "none", lastSaid = "";
         int greenRun = 0, redRun = 0, leadRun = 0;
         boolean wasStop = false;
-        long lastLightAlert = 0, lastLeadAlert = 0;
+        long lastLightAlert = 0, lastLeadAlert = 0, lastCloseAlert = 0, lastGateAlert = 0;
+        int closeRun = 0;
         byte[] prevJpg = null;
         while (driving) {
             long t0 = System.currentTimeMillis();
             byte[] now = cam.snapshotForAi(60);
             if (now == null) { try { Thread.sleep(800); } catch (InterruptedException ignored) { } continue; }
-            boolean lead = prefs.getBoolean("driveLead", true) && prevJpg != null;
+            boolean lead = (prefs.getBoolean("driveLead", true) || prefs.getBoolean("driveClose", true) || prefs.getBoolean("driveGate", true)) && prevJpg != null;
             byte[] img = lead ? pair(prevJpg, now) : now;
             prevJpg = now;
             try {
@@ -1461,6 +1464,8 @@ public class AiCamActivity extends Activity {
                         + "{\"light\":\"red|yellow|green|left|none\"(지금 화면 기준, 안 보이거나 확실치 않으면 none),"
                         + "\"stopped\":true/false(두 장이 거의 같아 내 차가 서 있는 것 같으면 true),"
                         + "\"lead_left\":true/false(바로 앞차가 왼쪽보다 오른쪽에서 확실히 작아져 출발한 것 같으면 true),"
+                        + "\"lead_close\":true/false(내 차가 달리는 중이고, 바로 앞차가 오른쪽에서 왼쪽보다 확실히 커졌고 화면 아래쪽 가까이 크게 보여 거리가 위험하게 좁아진 것 같으면 true. 멀거나 거리가 그대로면 false),"
+                        + "\"gate_open\":true/false(주차장·톨게이트 차단기 막대가 왼쪽에선 내려져 있었는데 오른쪽에선 올라가 열렸으면 true),"
                         + "\"parking\":\"주차장 안이면 오른쪽 화면에 보이는 층수·구역·기둥 번호 글자(예: B2 C-15), 없으면 빈칸\"}";
                 String a = Gemini.askWithRetry(key(), "gemini-flash-lite-latest, " + models(), p, img, null, s -> { }).trim();
                 if (!driving) break;
@@ -1509,6 +1514,18 @@ public class AiCamActivity extends Activity {
                         lastLeadAlert = now2; leadRun = 0; wasStop = false;
                     }
                     if (!stopped && !leadLeft) wasStop = false;
+                }
+                if (lead) {
+                    boolean close = r.optBoolean("lead_close", false) && !stopped;
+                    closeRun = close ? closeRun + 1 : 0;
+                    if (prefs.getBoolean("driveClose", true) && closeRun >= 2 && now2 - lastCloseAlert > 6000) {
+                        driveAlert("앞차와 가까워요. 속도 줄이세요.");
+                        lastCloseAlert = now2; closeRun = 0;
+                    }
+                    if (prefs.getBoolean("driveGate", true) && r.optBoolean("gate_open", false) && now2 - lastGateAlert > 30000) {
+                        driveAlert("차단기가 열렸어요.");
+                        lastGateAlert = now2;
+                    }
                 }
                 if (!light.equals("none")) prevLight = light;
             } catch (Exception e) {

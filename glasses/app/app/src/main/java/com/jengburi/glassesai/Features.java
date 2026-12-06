@@ -344,7 +344,7 @@ public class Features {
         driveOn = true;
         core.log("🚦 운전 도우미 시작 (USB 카메라, 약 2~3초마다 확인)");
         core.say("신호 알림을 시작할게요. 판단은 직접 해 주세요.");
-        core.answer("🚦 운전 도우미 중\n신호가 바뀌거나 앞차가 출발하면 소리로 알려요.\n⚠️ 늦거나 틀릴 수 있어요. 출발 판단은 반드시 직접 하세요.");
+        core.answer("🚦 운전 도우미 중\n신호가 바뀌거나, 앞차가 출발하거나 가까워지거나, 차단기가 열리면 소리로 알려요.\n⚠️ 늦거나 틀릴 수 있어요. 출발 판단은 반드시 직접 하세요.");
         new Thread(this::driveLoop).start();
     }
 
@@ -385,7 +385,7 @@ public class Features {
     private void driveLoop() {
         int greenRun = 0, redRun = 0, leadRun = 0, fails = 0;
         boolean wasStop = false;
-        long lastLight = 0, lastLead = 0;
+        long lastLight = 0, lastLead = 0, lastClose = 0, lastGate = 0;
         byte[] prevJpg = null;
         try {
             while (driveOn) {
@@ -403,6 +403,8 @@ public class Features {
                         + "{\"light\":\"red|yellow|green|left|none\"(지금 화면 기준, 안 보이거나 확실치 않으면 none),"
                         + "\"stopped\":true/false(두 장이 거의 같아 내 차가 서 있는 것 같으면 true),"
                         + "\"lead_left\":true/false(바로 앞차가 오른쪽에서 확실히 작아져 출발한 것 같으면 true),"
+                        + "\"lead_close\":true/false(내 차가 달리는 중이고, 바로 앞차가 오른쪽에서 왼쪽보다 확실히 커졌고 화면 아래쪽 가까이 크게 보여 거리가 위험하게 좁아진 것 같으면 true. 멀거나 거리가 그대로면 false),"
+                        + "\"gate_open\":true/false(주차장·톨게이트 차단기 막대가 왼쪽에선 내려져 있었는데 오른쪽에선 올라가 열렸으면 true),"
                         + "\"parking\":\"주차장 안이면 오른쪽 화면에 보이는 층수·구역·기둥 번호 글자(예: B2 C-15), 없으면 빈칸\"}";
                 String a;
                 try { a = Gemini.askWithRetry(core.key(), "gemini-flash-lite-latest, " + core.models(), p, img, null, s -> { }).trim(); }
@@ -438,6 +440,8 @@ public class Features {
                 if (leadLeft && wasStop) leadRun++; else leadRun = 0;
                 if (leadRun >= 1 && t - lastLead > 20000 && t - lastLight > 3000) { driveAlert("앞차가 출발했어요."); lastLead = t; leadRun = 0; wasStop = false; }
                 if (!stopped && !leadLeft) wasStop = false;
+                if (lead && !stopped && r.optBoolean("lead_close", false) && t - lastClose > 6000) { driveAlert("앞차와 가까워요. 속도 줄이세요."); lastClose = t; }
+                if (lead && r.optBoolean("gate_open", false) && t - lastGate > 30000) { driveAlert("차단기가 열렸어요."); lastGate = t; }
             }
         } catch (InterruptedException ignored) {
         } finally { driveOn = false; }
