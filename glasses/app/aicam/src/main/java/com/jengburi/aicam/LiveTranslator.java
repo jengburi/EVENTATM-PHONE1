@@ -29,6 +29,7 @@ import okio.ByteString;
  * 실패하면 false 를 돌려서 기존(조각) 방식으로 넘어가게 한다.
  */
 public class LiveTranslator {
+    private volatile boolean modelAudio; // 목소리로 대답하는 모델이면 글자 조각(생각 메모)은 무시
     static final String WS = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 
     private final TCore core;
@@ -77,6 +78,7 @@ public class LiveTranslator {
         String model = findModel();
         if (model == null) return false;
         boolean audioOut = model.contains("audio");
+        modelAudio = audioOut;
         CountDownLatch setup = new CountDownLatch(1);
         final String[] err = {null};
         OkHttpClient client = new OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build();
@@ -200,7 +202,8 @@ public class LiveTranslator {
                 JSONArray parts = turn.optJSONArray("parts");
                 if (parts != null) for (int i = 0; i < parts.length(); i++) {
                     JSONObject p = parts.getJSONObject(i);
-                    String t = p.optString("text", "");
+                    // 생각 과정(영어 메모)은 빼기 · 목소리로 대답하는 모델은 글자 대신 받아쓰기(outputTranscription)만 씀
+                    String t = (p.optBoolean("thought", false) || modelAudio) ? "" : p.optString("text", "");
                     if (!t.isEmpty()) { textCount++; turnText.append(t); flushSentences(false); }
                     JSONObject inline = p.optJSONObject("inlineData");
                     if (inline != null && player != null) {

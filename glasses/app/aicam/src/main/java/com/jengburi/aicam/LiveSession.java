@@ -468,7 +468,7 @@ public class LiveSession {
                 if (parts != null) for (int i = 0; i < parts.length(); i++) {
                     JSONObject p = parts.getJSONObject(i);
                     String t = p.optString("text", "");
-                    if (!t.isEmpty() && !audioOut) teacher.append(t);
+                    if (!t.isEmpty() && !audioOut && !p.optBoolean("thought", false)) teacher.append(t); // 생각 메모는 빼기
                     JSONObject inline = p.optJSONObject("inlineData");
                     if (inline != null && player != null) {
                         byte[] pcm = Base64.decode(inline.optString("data"), Base64.DEFAULT);
