@@ -108,6 +108,15 @@ public class Interpreter {
                     ? "상대방 언어는 자동으로 알아낼게요." : nameOf(tgt) + "로 통역할게요."), 8);
             boolean glassesMic = core.prefs.getBoolean("interpGlassesMic", false);
             boolean phoneSpeaker = core.prefs.getBoolean("interpSpeaker", true);
+            // 실시간 대화 통역: 말을 멈추면 바로 번역 (안 되면 아래 기존 방식으로)
+            if (core.prefs.getBoolean("liveMode", true)) {
+                String sel = core.prefs.getString("interpLang", "자동");
+                LiveTranslator lt = new LiveTranslator(core);
+                core.log("⚡ 실시간 대화 통역으로 할게요");
+                if (lt.run(() -> running, false, glassesMic, "자동".equals(sel) ? "auto" : tgt)) return;
+                if (!running) return;
+                core.log("실시간이 안 돼서 기존 대화 통역으로 할게요");
+            }
             int idle = 0;
             while (running) {
                 byte[] wav = AudioQ.record(core.ctx, glassesMic, 30, 25, core::log);

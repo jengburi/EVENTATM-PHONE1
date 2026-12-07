@@ -1039,7 +1039,7 @@ public class AiCamActivity extends Activity {
         sw(interpRow, "💡 대화 통역 때 '추천 대답'도 알려 주기", "interpSuggest", false);
         sw(interpRow, "내 말 번역은 휴대폰 스피커로 크게", "interpSpeaker", true);
         sw(interpRow, "듣기 통역은 요약해서", "interpSummary", false);
-        sw(interpRow, "듣기 통역 실시간 모드 (안 되면 자동으로 기존 방식)", "liveMode", true);
+        sw(interpRow, "통역 실시간 모드 (대화·듣기 통역 모두 · 안 되면 자동으로 기존 방식)", "liveMode", true);
         sw(interpRow, "블루투스 이어폰·안경 마이크 사용 (TV·상대방 소리는 휴대폰이 더 좋아요)", "interpGlassesMic", false);
         sw(interpRow, "결제(유료) 키예요 → 더 빠르게 번역", "paidKey", false);
         interpRow.addView(label("읽는 속도"));

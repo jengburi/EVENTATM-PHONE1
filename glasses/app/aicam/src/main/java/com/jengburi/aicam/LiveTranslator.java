@@ -74,7 +74,11 @@ public class LiveTranslator {
 
     /** running 이 true 인 동안 실시간 통역. 연결 자체가 안 되면 false. */
     @SuppressLint("MissingPermission")
-    public boolean run(AudioQ.Running running, boolean summary, boolean glassesMic) {
+    public boolean run(AudioQ.Running running, boolean summary, boolean glassesMic) { return run(running, summary, glassesMic, null); }
+
+    /** twoWay = null 이면 듣기 통역(외국어→한국어). 언어 코드(또는 "auto")면 대화 통역: 한국어↔그 언어를 실시간으로. */
+    public boolean run(AudioQ.Running running, boolean summary, boolean glassesMic, String twoWay) {
+        this.twoWay = twoWay;
         String model = findModel();
         if (model == null) return false;
         boolean audioOut = model.contains("audio");
@@ -86,7 +90,7 @@ public class LiveTranslator {
         ws = client.newWebSocket(req, new WebSocketListener() {
             @Override public void onOpen(WebSocket w, Response r) {
                 try {
-                    String sys = "너는 동시통역사야. 들리는 말(뉴스, 강의, 방송, 대화)을 자연스러운 한국어로 바로바로 번역해. "
+                    String sys = twoWay != null ? twoWaySys(twoWay) : "너는 동시통역사야. 들리는 말(뉴스, 강의, 방송, 대화)을 자연스러운 한국어로 바로바로 번역해. "
                             + (summary ? "핵심만 아주 짧게 전해. " : "빠짐없이 짧은 문장으로 번역해. ")
                             + "원래 한국어면 아무 말도 하지 마. 설명, 인사, 따옴표 없이 번역문만 말해. 말소리가 없으면 아무것도 하지 마.";
                     JSONObject setupMsg = new JSONObject().put("setup", new JSONObject()
@@ -97,7 +101,9 @@ public class LiveTranslator {
                             .put("realtimeInputConfig", new JSONObject()
                                     .put("activityHandling", "NO_INTERRUPTION")
                                     .put("automaticActivityDetection", new JSONObject()
-                                            .put("silenceDurationMs", 300).put("prefixPaddingMs", 100))));
+                                            .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                                            .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                                            .put("silenceDurationMs", 300).put("prefixPaddingMs", 200))));
                     w.send(setupMsg.toString());
                 } catch (Exception e) { err[0] = e.getMessage(); setup.countDown(); }
             }
@@ -122,7 +128,7 @@ public class LiveTranslator {
         core.prefs.edit().putString("liveModel", model).apply();
         core.log("실시간 통역 연결됨 (" + model + ")");
         // AI 캠: AI 자체 목소리 대신 폰 기본 음성으로 읽기 (읽는 속도 설정이 적용되고, 소리가 확실히 나옴)
-        useTts = !audioOut || core.prefs.getBoolean("trTts", true);
+        useTts = !audioOut || core.prefs.getBoolean("trTts", true) || twoWay != null; // 대화 통역은 언어별 목소리로 읽어야 해서 폰 음성
         if (audioOut && !useTts) startPlayer();
         core.log(useTts ? "🔊 번역은 폰 음성으로 읽어 줄게요" : "🔊 번역은 AI 목소리로 읽어 줄게요");
 
@@ -158,6 +164,9 @@ public class LiveTranslator {
                     }
                 }
                 byte[] pcm = AudioQ.toBytes(buf, n);
+                // 대화 통역: 휴대폰이 번역을 읽는 동안엔 그 소리를 다시 듣지 않게 (안 그러면 번역이 밀리고 못 알아들어요)
+                if (twoWay != null && core.isSpeaking()) java.util.Arrays.fill(pcm, (byte) 0);
+                if (ws.queueSize() > 64000) { if (dropped++ == 0) core.log("📶 인터넷이 느려서 소리 일부를 건너뛰어요"); continue; }
                 JSONObject msg = new JSONObject().put("realtimeInput", new JSONObject()
                         .put("audio", new JSONObject()
                                 .put("data", Base64.encodeToString(pcm, Base64.NO_WRAP))
@@ -179,6 +188,20 @@ public class LiveTranslator {
             return false;
         }
         return true;
+    }
+
+    private volatile String twoWay;
+    private int dropped;
+    private Locale curLoc = Locale.KOREAN;
+
+    static String twoWaySys(String tgt) {
+        String to = "auto".equals(tgt) ? "상대방이 쓰는 외국어(처음에 모르면 영어)" : Interpreter.nameOf(tgt);
+        return "너는 두 사람 사이의 대화 통역사야. 한국 사람과 외국 사람이 번갈아 말해.\n"
+                + "- 한국어가 들리면 " + to + "로 번역해.\n"
+                + "- 한국어가 아닌 말이 들리면 한국어로 번역해.\n"
+                + "- 번역문 맨 앞에 번역한 언어 코드를 대괄호로 꼭 붙여. 예: [ko] 어디서 오셨어요? / [en] Where are you from?\n"
+                + "  코드는 ko, en, ja, zh, vi, th, fr, es, ru, id, hi 처럼 두세 글자.\n"
+                + "- 설명, 인사, 따옴표 없이 번역문만. 짧고 자연스러운 말투로. 말소리가 없으면 아무것도 하지 마.";
     }
 
     private volatile int textCount, voiceTicks;
@@ -232,12 +255,19 @@ public class LiveTranslator {
         if (idx < 0) return;
         String sent = t.substring(0, idx + 1).trim();
         turnText.delete(0, idx + 1);
+        // 대화 통역: [en] 같은 언어 표시로 읽을 목소리를 고르고, 표시는 지움
+        java.util.regex.Matcher lm = java.util.regex.Pattern.compile("\\[([a-zA-Z]{2,3})\\]").matcher(sent);
+        String lastCode = null;
+        while (lm.find()) lastCode = lm.group(1).toLowerCase(Locale.ROOT);
+        if (lastCode != null) curLoc = Interpreter.locale(lastCode);
+        else if (twoWay != null) { boolean hangul = false; for (char ch : sent.toCharArray()) if (ch >= 0xAC00 && ch <= 0xD7A3) { hangul = true; break; } curLoc = hangul ? Locale.KOREAN : ("auto".equals(twoWay) ? Locale.US : Interpreter.locale(twoWay)); }
+        sent = sent.replaceAll("\\[[a-zA-Z]{2,3}\\]\\s*", "").trim();
         if (sent.isEmpty()) return;
-        addShown(sent);
+        addShown(twoWay != null && !curLoc.getLanguage().equals("ko") ? "🗣 " + sent : sent);
         // 밀리면 빠르게 읽기
         if (useTts) {
             if (spoken++ == 0) core.log("🔊 읽기 시작: " + sent);
-            core.speakQueuedFast(sent, Locale.KOREAN, core.isSpeaking());
+            core.speakQueuedFast(sent, curLoc, core.isSpeaking());
         }
     }
 
