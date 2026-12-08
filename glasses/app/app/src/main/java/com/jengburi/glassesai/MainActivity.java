@@ -743,6 +743,7 @@ public class MainActivity extends Activity implements AppCore.Ui {
         cardHead(l1, "ear", T_TEAL, "뉴스, 강의처럼 길게 듣는 말을 통역해요", "계속 듣고 한국어로 들려줘요");
         summaryBox = sw(l1, "요약해서 듣기 (핵심만 짧게 전해요)", "interpSummary", false);
         liveBox = sw(l1, "실시간 모드 (안 되면 자동으로 기존 방식)", "liveMode", true);
+        sw(l1, "바로바로 번역 (긴 말도 2~5초마다 끊어서 번역 · 원문도 같이 보여 줌)", "liveChunk", true);
         listenBtn = primaryBtn(panes[1], "듣기 통역 시작");
         listenLabel = (TextView) listenBtn;
         listenBtn.setOnClickListener(v -> { saveFields(); if (core.interp.running) core.interp.stop(); else core.interp.start(true); });

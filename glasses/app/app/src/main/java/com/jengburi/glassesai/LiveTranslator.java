@@ -97,6 +97,8 @@ public class LiveTranslator {
         if (model == null) { closeMic(rec, sco, am, bm); return false; }
         boolean audioOut = model.contains("audio");
         modelAudio = audioOut;
+        // 아이뷰처럼 바로바로: 듣기 통역은 서버가 '말이 끝날 때'까지 기다리지 않게, 휴대폰이 2~5초마다 끊어서 번역 요청
+        chunk = twoWay == null && core.prefs.getBoolean("liveChunk", true);
         CountDownLatch setup = new CountDownLatch(1);
         final String[] err = {null};
         OkHttpClient client = new OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build();
@@ -106,15 +108,17 @@ public class LiveTranslator {
                 try {
                     String sys = twoWay != null ? twoWaySys(twoWay) : "너는 동시통역사야. 들리는 말(뉴스, 강의, 방송, 대화)을 자연스러운 한국어로 바로바로 번역해. "
                             + (summary ? "핵심만 아주 짧게 전해. " : "빠짐없이 짧은 문장으로 번역해. ")
-                            + "원래 한국어면 아무 말도 하지 마. 설명, 인사, 따옴표 없이 번역문만 말해. 말소리가 없으면 아무것도 하지 마.";
+                            + "원래 한국어면 아무 말도 하지 마. 설명, 인사, 따옴표 없이 번역문만 말해. 말소리가 없으면 아무것도 하지 마."
+                            + (chunk ? " 소리는 2~5초씩 잘려서 들어와. 문장 중간에서 잘려도 기다리지 말고 들은 부분까지 바로 번역하고, 다음 조각은 앞 내용에 자연스럽게 이어서 번역해. 이미 번역한 내용은 다시 말하지 마." : "");
                     JSONObject setupMsg = new JSONObject().put("setup", new JSONObject()
                             .put("model", "models/" + model)
                             .put("generationConfig", new JSONObject().put("responseModalities", new JSONArray().put(audioOut ? "AUDIO" : "TEXT")))
                             .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sys))))
                             .put("outputAudioTranscription", audioOut ? new JSONObject() : null)
+                            .put("inputAudioTranscription", new JSONObject()) // 원문도 바로 화면에
                             .put("realtimeInputConfig", new JSONObject()
                                     .put("activityHandling", "NO_INTERRUPTION")
-                                    .put("automaticActivityDetection", new JSONObject()
+                                    .put("automaticActivityDetection", chunk ? new JSONObject().put("disabled", true) : new JSONObject()
                                             .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                                             .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
                                             .put("silenceDurationMs", 300).put("prefixPaddingMs", 200))));
@@ -156,6 +160,8 @@ public class LiveTranslator {
                 AudioQ.applyGain(buf, n, g);
                 double sq = 0; for (int i = 0; i < n; i++) sq += (double) buf[i] * buf[i];
                 msum += Math.sqrt(sq / n);
+                double lvl1 = Math.sqrt(sq / n);
+                audioMs += n * 1000L / 16000;
                 if (++cnt % 10 == 0) {
                     double lvl = msum / 10; msum = 0;
                     core.micRms = lvl;
@@ -176,8 +182,31 @@ public class LiveTranslator {
                         .put("audio", new JSONObject()
                                 .put("data", Base64.encodeToString(pcm, Base64.NO_WRAP))
                                 .put("mimeType", "audio/pcm;rate=16000")));
-                ws.send(msg.toString());
+                if (!chunk) { ws.send(msg.toString()); continue; }
+                // 소리 시각(audioMs) 기준으로 판단: 연결 직후 몰아 보내는 소리도 올바르게 끊김
+                if (!inAct) noiseF = noiseF * 0.95 + Math.min(lvl1, noiseF * 3) * 0.05;
+                boolean voiced = lvl1 > Math.max(noiseF * 2.2, 350);
+                if (!inAct) {
+                    pre.addLast(msg.toString());
+                    while (pre.size() > 3) pre.removeFirst(); // 말 시작 앞 0.3초도 같이
+                    if (voiced) {
+                        act("activityStart"); inAct = true; actStart = audioMs; lastVoiced = audioMs;
+                        for (String m : pre) ws.send(m);
+                        pre.clear();
+                    }
+                } else {
+                    ws.send(msg.toString());
+                    if (voiced) lastVoiced = audioMs;
+                    long len = audioMs - actStart;
+                    boolean pause = !voiced && audioMs - lastVoiced >= 200;
+                    if ((len >= 2000 && pause) || len >= 5000 || audioMs - lastVoiced >= 700) {
+                        act("activityEnd"); chunks++;
+                        inAct = false;
+                        if (voiced) { act("activityStart"); inAct = true; actStart = audioMs; } // 말이 계속되면 바로 다음 조각
+                    }
+                }
             }
+            if (chunk && inAct) act("activityEnd");
             if (closed && running.get()) core.log("실시간 연결이 끊겼어요 (세션 시간 제한일 수 있어요)");
             if (closed && running.get() && textCount == 0) noOutput = true;
         } catch (Exception e) {
@@ -245,6 +274,12 @@ public class LiveTranslator {
                     }
                 }
             }
+            JSONObject inTr = sc.optJSONObject("inputTranscription");
+            if (inTr != null && !inTr.optString("text").isEmpty()) {
+                src.append(inTr.optString("text"));
+                if (src.length() > 400) src.delete(0, src.length() - 300);
+                refresh();
+            }
             JSONObject outTr = sc.optJSONObject("outputTranscription");
             if (outTr != null) {
                 textCount++;
@@ -280,8 +315,29 @@ public class LiveTranslator {
     private void addShown(String s) {
         if (s == null || s.trim().isEmpty()) return;
         all.append(' ').append(s.trim());
+        src.setLength(0); // 번역이 나오면 들리던 원문은 지우고 새로
+        refresh();
+    }
+
+    /** 번역(위) + 지금 들리는 원문(아래 🎧) 을 함께 보여 줌 */
+    private synchronized void refresh() {
         String shown = all.length() > 800 ? "…" + all.substring(all.length() - 800) : all.toString().trim();
+        String o = src.toString().trim();
+        if (!o.isEmpty()) shown = (shown.isEmpty() ? "" : shown + "\n\n") + "🎧 " + (o.length() > 140 ? "…" + o.substring(o.length() - 140) : o);
         core.answer(shown);
+    }
+
+    // 끊어 보내기 상태
+    private volatile boolean chunk;
+    private boolean inAct;
+    private long audioMs, actStart, lastVoiced;
+    private double noiseF = 300;
+    private int chunks;
+    private final java.util.ArrayDeque<String> pre = new java.util.ArrayDeque<>();
+    private final StringBuilder src = new StringBuilder();
+
+    private void act(String kind) {
+        try { ws.send(new JSONObject().put("realtimeInput", new JSONObject().put(kind, new JSONObject())).toString()); } catch (Exception ignored) { }
     }
 
     private void startPlayer() {
