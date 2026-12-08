@@ -108,29 +108,100 @@ public class GlassesWifi {
 
     /** 가장 최근 사진의 파일 이름(예: EVENT/2026...jpg). 없으면 null. */
     public String latestPhoto() throws Exception {
-        String body = new String(get("app/getfilelist", 10000), "UTF-8");
-        JSONObject root = new JSONObject(body);
-        JSONArray info = root.optJSONArray("info");
         String best = null, bestTime = "";
-        if (info != null) for (int i = 0; i < info.length(); i++) {
-            JSONArray files = info.getJSONObject(i).optJSONArray("files");
-            if (files == null) continue;
-            for (int j = 0; j < files.length(); j++) {
-                JSONObject f = files.getJSONObject(j);
-                String name = f.optString("name");
-                if (!name.toLowerCase().endsWith(".jpg")) continue;
-                String t = f.optString("createtimestr", name);
-                if (t.compareTo(bestTime) >= 0) { bestTime = t; best = name; }
-            }
+        for (String[] f : listAll()) {
+            if (!f[0].toLowerCase().endsWith(".jpg") && !f[0].toLowerCase().endsWith(".jpeg")) continue;
+            String t = f[2].isEmpty() ? f[0] : f[2];
+            if (t.compareTo(bestTime) >= 0) { bestTime = t; best = f[0]; }
         }
         log.log(best != null ? "최근 사진: " + best : "안경에 사진이 없어요");
         return best;
     }
+    /** AG66 처럼 목록 주소가 다른 안경: 찾아낸 방식 기억 (null=S1Pro JSON) */
+    private String listPath = null;
 
-    /** 안경에 있는 모든 파일 (이름, 크기) — 사진·동영상·녹음 */
     public java.util.List<String[]> listAll() throws Exception {
+        if (listPath == null) {
+            try { return listJson(get("app/getfilelist", 8000)); }
+            catch (Exception e) {
+                if (!p2pOn) throw e;
+                log.log("S1Pro 목록 주소가 없어요 (" + shortErr(e) + ") → 안경 서버 살펴보는 중…");
+                listPath = probe();
+                if (listPath == null) throw new Exception("안경 사진 목록 주소를 못 찾았어요. 이 화면을 캡처해 보내 주세요");
+            }
+        }
+        byte[] body = get(listPath, 8000);
+        java.util.List<String[]> out = listGeneric(body);
+        if (out.isEmpty()) try { out = listJson(body); } catch (Exception ignored) { }
+        log.log("안경 파일 " + out.size() + "개 (" + (listPath.isEmpty() ? "/" : listPath) + ")");
+        return out;
+    }
+
+    private static String shortErr(Exception e) {
+        String m = e.getClass().getSimpleName();
+        if (e instanceof java.io.FileNotFoundException) m = "404";
+        return m;
+    }
+
+    /** 흔한 카메라 서버 주소들을 짧게 두드려 보고 결과를 기록. 파일이 보이는 주소를 돌려줌 */
+    private String probe() {
+        String[] cands = {"", "app/getfilelist?type=photo", "getfilelist", "app/filelist", "filelist", "files", "file/list", "list",
+                "api/filelist", "api/files", "DCIM/", "DCIM/Photo/", "DCIM/PHOTO/", "photo/", "Photo/", "media/", "sd/", "SD/", "mnt/sdcard/",
+                "?custom=1&cmd=3015", "cgi-bin/filelist", "index.html"};
+        String found = null;
+        for (String c : cands) {
+            try {
+                HttpURLConnection h = (HttpURLConnection) open(BASE + c);
+                h.setConnectTimeout(2500); h.setReadTimeout(3000);
+                int code = h.getResponseCode();
+                String type = h.getContentType();
+                byte[] b = new byte[0];
+                try (InputStream in = code < 400 ? h.getInputStream() : h.getErrorStream()) {
+                    if (in != null) {
+                        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                        byte[] buf = new byte[8192]; int n;
+                        while ((n = in.read(buf)) > 0 && bo.size() < 200000) bo.write(buf, 0, n);
+                        b = bo.toByteArray();
+                    }
+                } catch (Exception ignored) { }
+                h.disconnect();
+                String txt = new String(b, 0, Math.min(b.length, 90), "UTF-8").replaceAll("\\s+", " ");
+                log.log("/" + c + " → " + code + " " + (type == null ? "" : type) + " " + b.length + "B " + txt);
+                if (found == null && code == 200 && (!listGeneric(b).isEmpty() || looksJsonList(b))) found = c;
+            } catch (Exception e) {
+                log.log("/" + c + " → " + shortErr(e));
+                if (c.isEmpty() && (e instanceof java.net.ConnectException || e instanceof java.net.SocketTimeoutException)) {
+                    log.log("안경 80번 포트가 닫혀 있어요");
+                    break;
+                }
+            }
+        }
+        return found;
+    }
+
+    private static boolean looksJsonList(byte[] b) {
+        try { return !listJson(b).isEmpty(); } catch (Exception e) { return false; }
+    }
+
+    /** HTML 목록(href) / 노바텍 XML(NAME, FPATH) 에서 jpg·mp4 파일 이름 뽑기 */
+    private static java.util.List<String[]> listGeneric(byte[] body) {
         java.util.List<String[]> out = new java.util.ArrayList<>();
-        JSONObject root = new JSONObject(new String(get("app/getfilelist", 10000), "UTF-8"));
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        String t;
+        try { t = new String(body, "UTF-8"); } catch (Exception e) { return out; }
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?i)(?:href=\"|<FPATH>|\"(?:path|url|name|file)\"\\s*:\\s*\")([^\"<]+?\\.(?:jpe?g|mp4|mov|avi))").matcher(t);
+        while (m.find()) {
+            String n = m.group(1).replace('\\', '/');
+            if (n.matches("(?i)^[A-Z]:/.*")) n = n.substring(3);
+            if (n.startsWith("/")) n = n.substring(1);
+            if (seen.add(n)) out.add(new String[]{n, "0", ""});
+        }
+        return out;
+    }
+
+    private static java.util.List<String[]> listJson(byte[] raw) throws Exception {
+        java.util.List<String[]> out = new java.util.ArrayList<>();
+        JSONObject root = new JSONObject(new String(raw, "UTF-8"));
         JSONArray info = root.optJSONArray("info");
         if (info != null) for (int i = 0; i < info.length(); i++) {
             JSONArray files = info.getJSONObject(i).optJSONArray("files");
@@ -350,7 +421,7 @@ public class GlassesWifi {
 
     public void disconnect() {
         if (p2pOn && p2pMgr != null) { try { p2pMgr.removeGroup(p2pCh, null); } catch (Exception ignored) { } }
-        p2pOn = false; BASE = BASE0;
+        p2pOn = false; BASE = BASE0; listPath = null;
         if (cb != null) { try { cm.unregisterNetworkCallback(cb); } catch (Exception ignored) { } }
         cb = null; network = null;
     }
