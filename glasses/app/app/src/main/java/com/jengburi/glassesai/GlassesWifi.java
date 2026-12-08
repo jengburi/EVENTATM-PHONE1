@@ -20,7 +20,13 @@ import java.util.concurrent.TimeUnit;
 /** 안경 핫스팟(비밀번호 12345678, 주소 192.168.169.1) 접속과 사진 다운로드. */
 public class GlassesWifi {
     static final String PASSWORD = "12345678";
-    static final String BASE = "http://192.168.169.1/";
+    static final String BASE0 = "http://192.168.169.1/";
+    /** wifiOn() 이 이 접두어를 붙여 돌려주면 와이파이 다이렉트(AG66)로 연결 */
+    static final String P2P = "P2P:";
+    private volatile String BASE = BASE0;
+    private android.net.wifi.p2p.WifiP2pManager p2pMgr;
+    private android.net.wifi.p2p.WifiP2pManager.Channel p2pCh;
+    private boolean p2pOn;
 
     private final Context ctx;
     private final GlassesBle.Log log;
@@ -50,6 +56,8 @@ public class GlassesWifi {
     }
 
     public void connect(String ssid) throws Exception {
+        if (ssid.startsWith(P2P)) { connectP2p(ssid.substring(P2P.length())); return; }
+        BASE = BASE0;
         Network already = findConnected(ssid);
         if (already != null) { network = already; log.log("이미 " + ssid + " 에 연결돼 있어요"); return; }
         WifiNetworkSpecifier spec = new WifiNetworkSpecifier.Builder()
@@ -87,7 +95,7 @@ public class GlassesWifi {
     public boolean usingOwnRequest() { return cb != null; }
 
     private byte[] get(String path, int timeoutMs) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) network.openConnection(new URL(BASE + path));
+        HttpURLConnection c = (HttpURLConnection) open(BASE + path);
         c.setConnectTimeout(timeoutMs); c.setReadTimeout(timeoutMs);
         try (InputStream in = c.getInputStream()) {
             ByteArrayOutputStream bo = new ByteArrayOutputStream();
@@ -149,7 +157,7 @@ public class GlassesWifi {
 
     /** 큰 파일은 메모리 대신 파일로 저장 */
     public void downloadTo(String name, java.io.File dst) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) network.openConnection(new URL(BASE + name));
+        HttpURLConnection c = (HttpURLConnection) open(BASE + name);
         c.setConnectTimeout(15000); c.setReadTimeout(60000);
         try (InputStream in = c.getInputStream(); java.io.FileOutputStream o = new java.io.FileOutputStream(dst)) {
             byte[] buf = new byte[65536]; int n;
@@ -215,7 +223,71 @@ public class GlassesWifi {
         return b;
     }
 
+    private java.net.URLConnection open(String u) throws Exception {
+        // 와이파이 다이렉트는 따로 Network 객체가 없어서 기본 경로(192.168.49.x → p2p 인터페이스)로 보낸다
+        return network != null ? network.openConnection(new URL(u)) : new URL(u).openConnection();
+    }
+
+    /** AG66: 와이파이 다이렉트로 안경(그룹 주인)에 붙고, 안경 주소를 BASE 로 쓴다. */
+    @android.annotation.SuppressLint("MissingPermission")
+    private void connectP2p(String devName) throws Exception {
+        final android.net.wifi.p2p.WifiP2pManager m = (android.net.wifi.p2p.WifiP2pManager) ctx.getApplicationContext().getSystemService(Context.WIFI_P2P_SERVICE);
+        if (m == null) throw new Exception("이 휴대폰은 와이파이 다이렉트를 지원하지 않아요");
+        p2pMgr = m;
+        p2pCh = m.initialize(ctx.getApplicationContext(), ctx.getMainLooper(), null);
+        String ip = p2pGroupOwnerIp(2);
+        if (ip == null) {
+            log.log("와이파이 다이렉트로 " + devName + " 찾는 중…");
+            m.discoverPeers(p2pCh, null);
+            android.net.wifi.p2p.WifiP2pDevice target = null;
+            long end = System.currentTimeMillis() + 20000;
+            while (target == null && System.currentTimeMillis() < end) {
+                final android.net.wifi.p2p.WifiP2pDeviceList[] got = {null};
+                final CountDownLatch l = new CountDownLatch(1);
+                m.requestPeers(p2pCh, pl -> { got[0] = pl; l.countDown(); });
+                l.await(3, TimeUnit.SECONDS);
+                if (got[0] != null) for (android.net.wifi.p2p.WifiP2pDevice d : got[0].getDeviceList()) {
+                    String n = d.deviceName == null ? "" : d.deviceName;
+                    if (n.equalsIgnoreCase(devName) || (n.toUpperCase().startsWith("AG66") && target == null)) target = d;
+                }
+                if (target == null) Thread.sleep(1000);
+            }
+            if (target == null) throw new Exception("와이파이 다이렉트에서 안경(" + devName + ")이 안 보여요. 휴대폰 와이파이를 켜 주세요");
+            android.net.wifi.p2p.WifiP2pConfig cfg = new android.net.wifi.p2p.WifiP2pConfig();
+            cfg.deviceAddress = target.deviceAddress;
+            cfg.wps.setup = android.net.wifi.WpsInfo.PBC;
+            cfg.groupOwnerIntent = 0; // 안경이 그룹 주인
+            log.log("안경에 와이파이 다이렉트 연결 요청… (휴대폰에 초대 창이 뜨면 '수락')");
+            m.connect(p2pCh, cfg, null);
+            ip = p2pGroupOwnerIp(30);
+            if (ip == null) throw new Exception("와이파이 다이렉트 연결이 안 됐어요");
+        }
+        p2pOn = true; network = null;
+        BASE = "http://" + ip + "/";
+        log.log("와이파이 다이렉트 연결됨 (안경 주소 " + ip + ")");
+        Thread.sleep(800);
+    }
+
+    private String p2pGroupOwnerIp(int sec) throws InterruptedException {
+        long end = System.currentTimeMillis() + sec * 1000L;
+        do {
+            final String[] ip = {null};
+            final CountDownLatch l = new CountDownLatch(1);
+            p2pMgr.requestConnectionInfo(p2pCh, info -> {
+                if (info != null && info.groupFormed && !info.isGroupOwner && info.groupOwnerAddress != null)
+                    ip[0] = info.groupOwnerAddress.getHostAddress();
+                l.countDown();
+            });
+            l.await(3, TimeUnit.SECONDS);
+            if (ip[0] != null) return ip[0];
+            Thread.sleep(700);
+        } while (System.currentTimeMillis() < end);
+        return null;
+    }
+
     public void disconnect() {
+        if (p2pOn && p2pMgr != null) { try { p2pMgr.removeGroup(p2pCh, null); } catch (Exception ignored) { } }
+        p2pOn = false; BASE = BASE0;
         if (cb != null) { try { cm.unregisterNetworkCallback(cb); } catch (Exception ignored) { } }
         cb = null; network = null;
     }

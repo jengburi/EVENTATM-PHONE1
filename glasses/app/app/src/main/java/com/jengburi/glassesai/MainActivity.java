@@ -840,8 +840,8 @@ public class MainActivity extends Activity implements AppCore.Ui {
         stepRow(su, 3, "안경 대기 켜기", () -> { if (!GlassesService.running) toggleService(); else toast("이미 대기 중이에요"); });
 
         // 안경
-        LinearLayout s2 = fold(col, "glasses", T_BLUE, "사용할 안경", "자동 (S1Pro / M88 / XK)", false);
-        s2.addView(hint("페어링된 S1Pro / M88 중에서 고르세요. XK two mini 는 아래 '주변 XK 안경 찾기'로 찾아요."));
+        LinearLayout s2 = fold(col, "glasses", T_BLUE, "사용할 안경", "자동 (S1Pro / M88 / AG66 / XK)", false);
+        s2.addView(hint("페어링된 S1Pro / M88 / AG66 중에서 고르세요. XK two mini 는 아래 '주변 XK 안경 찾기'로 찾아요."));
         glassesGroup = new RadioGroup(this);
         s2.addView(glassesGroup);
         softBtn(s2, "목록 새로고침").setOnClickListener(v -> refreshGlasses());
@@ -1068,7 +1068,7 @@ public class MainActivity extends Activity implements AppCore.Ui {
         @Override public void run() {
             int b = core.ble.battery;
             boolean conn = core.ble.isConnected();
-            statusConn.setText(conn ? (core.ble.aix ? "XK 안경" : core.ble.jianyun ? "M88 안경" : "S1Pro 안경") : "안경 연결 안 됨");
+            statusConn.setText(conn ? (core.ble.aix ? "XK 안경" : core.ble.jianyun ? "M88 안경" : !core.ble.p2pName.isEmpty() ? "AG66 안경" : "S1Pro 안경") : "안경 연결 안 됨");
             statusDot.setBackground(round(conn ? GREEN : 0xFFB8BEC8, 4));
             statusLine.setText(conn ? "연결됨" + (b >= 0 ? " · 배터리 " + b + "%" + (core.ble.charging ? " 충전 중" : "") : "") : "블루투스로 안경을 연결해 주세요");
             StringBuilder s = new StringBuilder();
@@ -1164,11 +1164,11 @@ public class MainActivity extends Activity implements AppCore.Ui {
         glassesGroup.setOnCheckedChangeListener(null);
         glassesGroup.removeAllViews();
         glassesList.clear();
-        glassesList.add(new String[]{"자동 (S1Pro / M88 / XK 이름으로 찾기)", ""});
+        glassesList.add(new String[]{"자동 (S1Pro / M88 / AG66 / XK 이름으로 찾기)", ""});
         java.util.Set<String> have = new java.util.HashSet<>();
         for (String[] g : core.ble.bondedList()) {
             String n = g[0].toUpperCase().replace(" ", "");
-            if (n.contains("S1PRO") || n.contains("M88") || n.contains("XKTWO")) { glassesList.add(g); have.add(g[1]); }
+            if (n.contains("S1PRO") || n.contains("M88") || n.contains("XKTWO") || n.contains("AG66")) { glassesList.add(g); have.add(g[1]); }
         }
         for (String[] g : scanned) if (have.add(g[1])) glassesList.add(g);
         String cur = core.prefs.getString("glassesAddr", "");

@@ -74,7 +74,7 @@ public class GlassesBle {
     public boolean isConnected() { return gatt != null && cmdChar != null; }
 
     /** 같은 방식(DANHAI)으로 알려진 안경 이름 앞부분 */
-    static final String[] KNOWN = {"S1PRO", "M88", "XKTWO"};
+    static final String[] KNOWN = {"S1PRO", "M88", "XKTWO", "AG66"};
 
     /** 앱에서 고른 안경 주소 (비어 있으면 이름으로 자동 선택) */
     public volatile String preferredAddress = "";
@@ -182,10 +182,12 @@ public class GlassesBle {
         BluetoothGattService j = gatt.getService(JY_CAM_SERVICE);
         if (s != null) {
             jianyun = false;
+            String dn = dev.getName() == null ? "" : dev.getName();
+            p2pName = dn.toUpperCase().startsWith("AG66") ? dn : "";
             cmdChar = s.getCharacteristic(CMD_CHAR);
             enableNotify(s.getCharacteristic(NOTIFY_CHAR));
             enableNotify(s.getCharacteristic(NOTIFY2_CHAR));
-            log.log("안경 연결 완료 (S1Pro 방식)");
+            log.log(p2pName.isEmpty() ? "안경 연결 완료 (S1Pro 방식)" : "안경 연결 완료 (AG66 · 와이파이 다이렉트 방식)");
         } else if (j != null) {
             jianyun = true;
             cmdChar = j.getCharacteristic(JY_CAM_WRITE);
@@ -237,6 +239,8 @@ public class GlassesBle {
     static byte[] p20(int... b) { byte[] p = new byte[20]; for (int i = 0; i < b.length; i++) p[i] = (byte) b[i]; return p; }
     static final UUID JY_CAM_SERVICE = uuid16(0x57FF), JY_CAM_WRITE = uuid16(0x33F5), JY_CAM_NOTIFY = uuid16(0x33F6);
     public volatile boolean jianyun;
+    /** AG66 처럼 와이파이 다이렉트로 사진을 주는 안경의 블루투스 이름 (아니면 빈 문자열) */
+    public volatile String p2pName = "";
     /** M88 은 아직 사진을 휴대폰으로 가져오는 방법을 모름 */
     public boolean canFetchPhoto() { return true; }
 
@@ -516,6 +520,14 @@ public class GlassesBle {
             log.log((ready ? "안경 와이파이 준비됨: " : "준비 신호는 못 받았지만 시도: ") + ssid);
             Thread.sleep(2000); // 와이파이가 실제로 보이기까지 조금 더
             return ssid;
+        }
+        if (!p2pName.isEmpty()) {
+            // AG66(EYEVUE): 39 31 → 와이파이 다이렉트 켜기, 25 = 준비 완료. 휴대폰이 P2P 로 붙는다.
+            clearPackets();
+            send(packet(CMD_WIFI_ON, 0x31));
+            byte[] r = waitFor(EVT_WIFI_SSID, 12);
+            log.log(r != null ? "안경 와이파이 다이렉트 준비됨" : "준비 신호는 못 받았지만 와이파이 다이렉트로 시도");
+            return GlassesWifi.P2P + p2pName;
         }
         clearPackets();
         send(packet(CMD_WIFI_ON, 0x30));
