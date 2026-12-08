@@ -332,6 +332,7 @@ public class LiveTranslator {
         String o = src.toString().trim();
         if (!o.isEmpty()) shown = (shown.isEmpty() ? "" : shown + "\n\n") + "🎧 " + (o.length() > 140 ? "…" + o.substring(o.length() - 140) : o);
         core.answer(shown);
+        Subs.show("", src.toString().trim(), all.toString(), "");
     }
 
     // 끊어 보내기 상태

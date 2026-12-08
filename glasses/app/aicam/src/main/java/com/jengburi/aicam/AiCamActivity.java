@@ -360,6 +360,7 @@ public class AiCamActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        Subs.register(this, prefs, () -> { if (tcore != null && tcore.interp.running) { tcore.interp.stop(); updateInterp(); } });
         if (sysCamSince > 0) checkNewSystemVideo();
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) cam.start();
         if (key().isEmpty() || prefs.getString("uploadUrl", "").isEmpty()) importKey(false);
@@ -1027,6 +1028,7 @@ public class AiCamActivity extends Activity {
         manualKLabel = (TextView) ((LinearLayout) mk).getChildAt(1);
         mk.setOnClickListener(v -> manualInterp(false));
         LinearLayout r2 = row(interpRow);
+        smallBtn(r2, "📺 큰 자막").setOnClickListener(v -> Subs.open(this));
         smallBtn(r2, "📜 통역 기록").setOnClickListener(v -> {
             String h;
             synchronized (tcore.historyBuf) { h = tcore.historyBuf.toString().trim(); }
@@ -1051,6 +1053,7 @@ public class AiCamActivity extends Activity {
         sw(interpRow, "바로바로 번역 (듣기 통역 · 긴 말도 2~5초마다 끊어서 번역 · 원문도 같이 보여 줌)", "liveChunk", true);
         sw(interpRow, "구글 클라우드 실시간 받아쓰기 (듣기 통역 · 번역 전용 엔진이라 가장 빨라요 · 안 되면 자동으로 제미나이)", "cloudInterp", true);
         sw(interpRow, "말 없이 자막만 (듣기 통역 · 읽어 주지 않고 글자만 · 말하는 도중에도 한국어가 바로바로 바뀌어서 가장 빨라요)", "trSilent", false);
+        sw(interpRow, "큰 자막 화면 (듣기 통역 · 시작하면 위에는 원문, 아래는 한국어로 크게 · 원문 숨기기 가능)", "subsAuto", true);
         LinearLayout gcRow = new LinearLayout(this);
         gcRow.setPadding(0, dp(4), 0, dp(4));
         TextView gcSrc = chip(gcRow, "ear", "듣는 언어: " + CloudInterp.srcName(prefs));

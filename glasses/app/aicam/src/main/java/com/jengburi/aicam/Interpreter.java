@@ -275,6 +275,7 @@ public class Interpreter {
         boolean glassesMic = core.prefs.getBoolean("interpGlassesMic", false);
         String saved = "";
         try {
+            Subs.begin(core.prefs);
             core.sayAndWait(summary ? "요약 통역을 시작할게요" : "듣기 통역을 시작할게요", 6);
             // 1순위: 구글 클라우드 실시간 받아쓰기 + 번역 (아이뷰 방식 · 요약은 AI가 해야 해서 제외)
             if (!summary && core.prefs.getBoolean("cloudInterp", true)) {
@@ -292,6 +293,7 @@ public class Interpreter {
             core.log("듣기 통역 오류: " + e.getMessage());
         } finally {
             running = false;
+            Subs.end();
             if (!saved.isEmpty()) core.history("듣기 통역", null, saved, false);
             core.setBusy(false);
         }

@@ -53,6 +53,7 @@ public class CloudInterp {
     private final java.util.concurrent.atomic.AtomicBoolean liveBusy = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile String livePending, liveKo = "";
     private volatile int gen;
+    private final StringBuilder origAll = new StringBuilder(), koAll = new StringBuilder();
 
     CloudInterp(TCore core) { this.core = core; silent = core.prefs.getBoolean("trSilent", false); }
 
@@ -237,8 +238,8 @@ public class CloudInterp {
                     else r.skip();
                 }
                 if (text.trim().isEmpty()) continue;
-                if (fin) { finals++; gen++; liveKo = ""; livePending = null; synchronized (interim) { interim.setLength(0); } translate(text.trim()); }
-                else { synchronized (interim) { interim.setLength(0); interim.append(text.trim()); } refresh(); if (silent) liveTranslate(text.trim()); }
+                if (fin) { finals++; gen++; liveKo = ""; livePending = null; synchronized (interim) { interim.setLength(0); } synchronized (origAll) { origAll.append(origAll.length() > 0 ? "\n\n" : "").append(text.trim()); } translate(text.trim()); }
+                else { synchronized (interim) { interim.setLength(0); interim.append(text.trim()); } refresh(); liveTranslate(text.trim()); }
             } else p.skip();
         }
     }
@@ -260,6 +261,7 @@ public class CloudInterp {
                     String ko = android.text.Html.fromHtml(t.optString("translatedText")).toString().trim();
                     if (ko.isEmpty()) return;
                     translated++;
+                    synchronized (origAll) { koAll.append(koAll.length() > 0 ? "\n\n" : "").append(ko); }
                     addShown(ko);
                     if (!silent) core.speakQueuedFast(ko, Locale.KOREAN, core.isSpeaking()); // 밀리면 빠르게 읽기
                 }
@@ -321,6 +323,8 @@ public class CloudInterp {
         if (!o.isEmpty() && !lk.isEmpty()) shown = (shown.isEmpty() ? "" : shown + "\n\n") + "▶ " + lk;
         if (!o.isEmpty()) shown = (shown.isEmpty() ? "" : shown + "\n\n") + "🎧 " + (o.length() > 140 ? "…" + o.substring(o.length() - 140) : o);
         core.answer(shown);
+        String od, kd; synchronized (origAll) { od = origAll.toString(); kd = koAll.toString(); }
+        Subs.show(od, o, kd, o.isEmpty() ? "" : lk);
     }
 
     // ── 아주 작은 프로토콜 버퍼 도우미 ──

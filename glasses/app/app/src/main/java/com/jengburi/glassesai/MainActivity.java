@@ -87,6 +87,7 @@ public class MainActivity extends Activity implements AppCore.Ui {
     @Override protected void onResume() {
         super.onResume();
         core.ui = this;
+        Subs.register(this, core.prefs, () -> { if (core.interp.running) core.interp.stop(); });
         loadFields();
         logView.setText(core.logText());
         answer.setText(core.lastAnswer == null || core.lastAnswer.isEmpty() ? "여기에 AI 대답이 나와요" : core.lastAnswer);
@@ -103,6 +104,7 @@ public class MainActivity extends Activity implements AppCore.Ui {
         super.onPause();
         saveFields();
         core.ui = null;
+        Subs.unregister(this);
     }
 
     @Override public void onBackPressed() {
@@ -746,6 +748,7 @@ public class MainActivity extends Activity implements AppCore.Ui {
         sw(l1, "바로바로 번역 (긴 말도 2~5초마다 끊어서 번역 · 원문도 같이 보여 줌)", "liveChunk", true);
         sw(l1, "구글 클라우드 실시간 받아쓰기 (듣기 통역 · 번역 전용 엔진이라 가장 빨라요 · 안 되면 자동으로 제미나이)", "cloudInterp", true);
         sw(l1, "말 없이 자막만 (읽어 주지 않고 글자만 · 말하는 도중에도 한국어가 바로바로 바뀌어서 가장 빨라요)", "trSilent", false);
+        sw(l1, "큰 자막 화면 (시작하면 위에는 원문, 아래는 한국어로 크게 · 원문 숨기기 가능)", "subsAuto", true);
         LinearLayout gcRow = new LinearLayout(this);
         gcRow.setPadding(0, dp(4), 0, dp(4));
         TextView gcSrc = chip(gcRow, "ear", "듣는 언어: " + CloudInterp.srcName(core.prefs));
@@ -771,6 +774,11 @@ public class MainActivity extends Activity implements AppCore.Ui {
         listenBtn = primaryBtn(panes[1], "듣기 통역 시작");
         listenLabel = (TextView) listenBtn;
         listenBtn.setOnClickListener(v -> { saveFields(); if (core.interp.running) core.interp.stop(); else core.interp.start(true); });
+        TextView subsBtn = text("📺 큰 자막 화면 열기", 14, ACC, true);
+        subsBtn.setGravity(Gravity.CENTER);
+        subsBtn.setPadding(0, dp(10), 0, dp(4));
+        subsBtn.setOnClickListener(v -> Subs.open(this));
+        panes[1].addView(subsBtn);
 
         // 회의 기록
         LinearLayout m1 = card(panes[2]);
