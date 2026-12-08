@@ -400,6 +400,12 @@ public class AppCore {
         int cmd = p[4] & 0xFF;
         if (cmd == 0x46 || cmd == 0x17 || cmd == 0x53 || cmd == 0x45) return;
         if (!busy) log("안경 신호: " + String.format("%02X", cmd) + " (" + GlassesBle.hex(p) + ")");
+        // 아이뷰 방식: 안경 AI 버튼(0x97)을 누르면 안경 마이크 소리가 블루투스로 바로 흘러나옴 → 바로 실시간 대화
+        if (cmd == 0x97 && prefs.getBoolean("btnLive", true) && !interp.running && !features.meetingOn) {
+            log("안경 AI 버튼 → 실시간 대화" + (live.running ? " 끝" : " 시작"));
+            live.startFromButton();
+            return;
+        }
         // 형식: "97" 또는 "97:번역, 51:다시듣기, 52:말로만"
         for (String t : triggerCodes().split(",")) {
             String[] kv = t.trim().split("[:=]");

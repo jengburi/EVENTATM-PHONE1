@@ -79,8 +79,21 @@ public class LiveTranslator {
     /** twoWay = null 이면 듣기 통역(외국어→한국어). 언어 코드(또는 "auto")면 대화 통역: 한국어↔그 언어를 실시간으로. */
     public boolean run(AudioQ.Running running, boolean summary, boolean glassesMic, String twoWay) {
         this.twoWay = twoWay;
+        // 아이뷰 방식: 연결을 기다리는 동안에도 마이크를 먼저 켜 두고(최대 10초 담아 둠) 연결되면 한꺼번에 보내서 첫마디를 놓치지 않게
+        AudioManager am = (AudioManager) core.ctx.getSystemService(Context.AUDIO_SERVICE);
+        glassesMic = glassesMic || MicPick.bt(core.ctx);
+        boolean sco = glassesMic && AudioQ.useGlassesMic(am, core::log);
+        AudioRecord rec;
+        final int rate = 16000;
+        {
+            int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            rec = new AudioRecord(sco ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.MIC,
+                    rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2 * 10));
+            core.log("🎤 마이크: " + (sco ? "블루투스" : MicPick.apply(core.ctx, rec)));
+            rec.startRecording();
+        }
         String model = findModel();
-        if (model == null) return false;
+        if (model == null) { closeMic(rec, sco, am); return false; }
         boolean audioOut = model.contains("audio");
         modelAudio = audioOut;
         CountDownLatch setup = new CountDownLatch(1);
@@ -122,6 +135,7 @@ public class LiveTranslator {
         if (!ready) {
             core.log("실시간 연결 실패: " + err[0] + " → 기존 방식으로 통역");
             try { ws.cancel(); } catch (Exception ignored) { }
+            closeMic(rec, sco, am);
             return false;
         }
         readyAt = System.currentTimeMillis();
@@ -132,17 +146,8 @@ public class LiveTranslator {
         if (audioOut && !useTts) startPlayer();
         core.log(useTts ? "🔊 번역은 폰 음성으로 읽어 줄게요" : "🔊 번역은 AI 목소리로 읽어 줄게요");
 
-        AudioManager am = (AudioManager) core.ctx.getSystemService(Context.AUDIO_SERVICE);
-        glassesMic = glassesMic || MicPick.bt(core.ctx);
-        boolean sco = glassesMic && AudioQ.useGlassesMic(am, core::log);
-        AudioRecord rec = null;
         try {
-            int rate = 16000, frame = rate / 10;
-            int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            rec = new AudioRecord(sco ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.MIC,
-                    rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2));
-            core.log("🎤 마이크: " + (sco ? "블루투스" : MicPick.apply(core.ctx, rec)));
-            rec.startRecording();
+            int frame = rate / 10;
             short[] buf = new short[frame];
             float g = AudioQ.gain(core.ctx);
             int cnt = 0; double msum = 0;
@@ -166,7 +171,8 @@ public class LiveTranslator {
                 byte[] pcm = AudioQ.toBytes(buf, n);
                 // 대화 통역: 휴대폰이 번역을 읽는 동안엔 그 소리를 다시 듣지 않게 (안 그러면 번역이 밀리고 못 알아들어요)
                 if (twoWay != null && core.isSpeaking()) java.util.Arrays.fill(pcm, (byte) 0);
-                if (ws.queueSize() > 64000) { if (dropped++ == 0) core.log("📶 인터넷이 느려서 소리 일부를 건너뛰어요"); continue; }
+                if (ws.queueSize() > (System.currentTimeMillis() - readyAt < 8000 ? 900000 : 64000)) // 연결 직후엔 담아 둔 소리를 한꺼번에 보내니 넉넉히
+                 { if (dropped++ == 0) core.log("📶 인터넷이 느려서 소리 일부를 건너뛰어요"); continue; }
                 JSONObject msg = new JSONObject().put("realtimeInput", new JSONObject()
                         .put("audio", new JSONObject()
                                 .put("data", Base64.encodeToString(pcm, Base64.NO_WRAP))
@@ -178,8 +184,7 @@ public class LiveTranslator {
         } catch (Exception e) {
             core.log("실시간 통역 오류: " + e.getMessage());
         } finally {
-            if (rec != null) { try { rec.stop(); } catch (Exception ignored) { } rec.release(); }
-            if (sco) AudioQ.releaseGlassesMic(am);
+            closeMic(rec, sco, am);
             try { ws.close(1000, "bye"); } catch (Exception ignored) { }
             if (player != null) { try { player.stop(); player.release(); } catch (Exception ignored) { } player = null; }
         }
@@ -188,6 +193,12 @@ public class LiveTranslator {
             return false;
         }
         return true;
+    }
+
+
+    private static void closeMic(AudioRecord rec, boolean sco, AudioManager am) {
+        if (rec != null) { try { rec.stop(); } catch (Exception ignored) { } try { rec.release(); } catch (Exception ignored) { } }
+        if (sco) AudioQ.releaseGlassesMic(am);
     }
 
     private volatile String twoWay;

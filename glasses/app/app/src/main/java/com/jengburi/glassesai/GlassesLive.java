@@ -55,6 +55,15 @@ public class GlassesLive {
 
     public void toggle() { if (running) stop(); else start(); }
 
+    /** 안경 버튼(0x97)으로 시작: 안경이 이미 보내기 시작한 블루투스 음성을 바로 담아 두고 연결되면 한꺼번에 보냄 (아이뷰 방식) */
+    private volatile BleMic pendingMic;
+    public void startFromButton() {
+        if (running) { stop(); return; }
+        if (core.prefs.getBoolean("glassesMic", true)) pendingMic = BleMic.attachNow(core);
+        start();
+        if (!running && pendingMic != null) { pendingMic.stop(); pendingMic = null; }
+    }
+
     public void stop() {
         running = false;
         core.log("라이브 대화 끝");
@@ -110,6 +119,7 @@ public class GlassesLive {
     private int frameSource() {
         if (core.usbMode()) return 1;
         if (core.ble.aix && core.ble.isConnected()) return 2;
+        if (core.ble.danhai() && !GlassesBle.blePhotoUnsupported && core.prefs.getBoolean("blePhoto", true)) return 3;
         return 0;
     }
 
@@ -119,6 +129,8 @@ public class GlassesLive {
         core.wakeWord.pauseNow();
         AudioManager am = (AudioManager) core.ctx.getSystemService(Context.AUDIO_SERVICE);
         AudioRecord rec = null;
+        BleMic bm = pendingMic;
+        pendingMic = null;
         boolean sco = false;
         Thread frameThread = null;
         int reconnects = 0;
@@ -126,6 +138,11 @@ public class GlassesLive {
         try {
             try { if (!core.ble.isConnected() && !core.usbMode()) core.ble.connect(); } catch (Exception e) { core.log("안경 연결 안 됨: " + e.getMessage()); }
             int src = frameSource();
+            if (src == 3) { // 와이파이 전환 없이 블루투스로 작은 사진 (아이뷰 방식)
+                core.answer("라이브 준비 중… 앞을 한 장 볼게요");
+                firstPhoto = core.ble.blePhoto(6);
+                if (firstPhoto == null) src = 0;
+            }
             if (src == 0 && core.ble.isConnected()) {
                 core.answer("라이브 준비 중… 먼저 앞을 한 장 찍을게요");
                 try {
@@ -138,13 +155,16 @@ public class GlassesLive {
             if (model == null) { core.answer("라이브 모델을 찾지 못했어요 (키를 확인해 주세요)"); core.say("라이브 모델을 찾지 못했어요"); return; }
             audioOut = model.contains("audio");
             if (audioOut) startPlayer();
-            sco = core.prefs.getBoolean("glassesMic", true) && AudioQ.useGlassesMic(am, core::log);
+            if (bm == null && core.prefs.getBoolean("glassesMic", true)) bm = BleMic.tryStart(core);
+            sco = bm == null && core.prefs.getBoolean("glassesMic", true) && AudioQ.useGlassesMic(am, core::log);
             int rate = 16000, frame = rate / 10;
-            int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            rec = new AudioRecord(sco ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2));
-            core.log("라이브 마이크: " + (sco ? "안경" : "휴대폰"));
-            rec.startRecording();
+            if (bm == null) {
+                int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                rec = new AudioRecord(sco ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2));
+                rec.startRecording();
+            }
+            core.log("라이브 마이크: " + (bm != null ? "안경 (블루투스 음성)" : sco ? "안경" : "휴대폰"));
             short[] buf = new short[frame];
             while (running) {
                 if (!connect(model, system(src != 0))) {
@@ -173,7 +193,7 @@ public class GlassesLive {
                 long lastVoice = 0;
                 java.util.ArrayDeque<byte[]> pre = new java.util.ArrayDeque<>();
                 while (running && !closed) {
-                    int n = rec.read(buf, 0, frame);
+                    int n = bm != null ? bm.read(buf, frame) : rec.read(buf, 0, frame);
                     if (n <= 0) continue;
                     byte[] pcm = AudioQ.toBytes(buf, n);
                     long now = System.currentTimeMillis();
@@ -231,6 +251,7 @@ public class GlassesLive {
         } finally {
             running = false;
             if (rec != null) { try { rec.stop(); } catch (Exception ignored) { } rec.release(); }
+            if (bm != null) bm.stop();
             if (sco) AudioQ.releaseGlassesMic(am);
             try { if (ws != null) ws.close(1000, "bye"); } catch (Exception ignored) { }
             if (player != null) { try { player.stop(); player.release(); } catch (Exception ignored) { } player = null; }
@@ -241,19 +262,20 @@ public class GlassesLive {
 
     private void frameLoop(int src) {
         long gap = src == 1 ? 3000 : 6000;
+        if (src == 3) firstPhoto = null;
         while (running) {
             if (core.prefs.getBoolean("liveSaver", true)) { // 요금 아끼기: 말을 시작할 때만 한 장
                 if (!frameWanted) { try { Thread.sleep(200); } catch (InterruptedException ignored) { } continue; }
                 frameWanted = false;
                 try {
-                    byte[] jpg = src == 1 ? UsbCam.capture(core.ctx, s -> { }) : core.ble.aixCapture();
+                    byte[] jpg = src == 1 ? UsbCam.capture(core.ctx, s -> { }) : src == 3 ? core.ble.blePhoto(6) : core.ble.aixCapture();
                     if (jpg != null && running && !closed && ready) sendImage(jpg);
                 } catch (Exception e) { core.log("라이브 화면 받기 실패: " + e.getMessage()); }
                 continue;
             }
             try {
                 if (!closed && ready) {
-                    byte[] jpg = src == 1 ? UsbCam.capture(core.ctx, s -> { }) : core.ble.aixCapture();
+                    byte[] jpg = src == 1 ? UsbCam.capture(core.ctx, s -> { }) : src == 3 ? core.ble.blePhoto(6) : core.ble.aixCapture();
                     if (jpg != null && running) sendImage(jpg);
                 }
             } catch (Exception e) { core.log("라이브 화면 받기 실패: " + e.getMessage()); }

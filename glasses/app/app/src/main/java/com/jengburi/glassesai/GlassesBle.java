@@ -625,10 +625,91 @@ public class GlassesBle {
         } catch (Exception ignored) { }
     }
 
+    // ── 블루투스 음성 · 사진 (S1Pro 계열 · 아이뷰 앱 방식) ──
+    /** 0x46 안경 마이크 Opus 조각을 받을 곳 (BleMic) */
+    public volatile java.util.function.Consumer<byte[]> audioSink;
+    public volatile long lastAudioAt;
+
+    /** S1Pro·AG66 같은 AB55/AC55 명령 방식 안경인지 */
+    public boolean danhai() { return isConnected() && !aix && !jianyun; }
+
+    private final java.io.ByteArrayOutputStream rxBuf = new java.io.ByteArrayOutputStream();
+    private volatile java.io.ByteArrayOutputStream rxJpeg;
+    private volatile int rxSize;
+    private final LinkedBlockingQueue<byte[]> rxDone = new LinkedBlockingQueue<>();
+    public static volatile boolean blePhotoUnsupported;
+    private static volatile boolean blePhotoOk;
+
+    /** RX 틀이면 처리하고 true. 틀: 52 58 | 길이(2) | 명령 | 내용… | 체크 | 58 52 */
+    private boolean rxFeed(byte[] v) {
+        synchronized (rxBuf) {
+            boolean start = v.length >= 2 && v[0] == 0x52 && v[1] == 0x58;
+            if (!start && rxBuf.size() == 0) return false;
+            if (!start && v.length >= 2 && (v[0] & 0xFF) == 0xAC && v[1] == 0x55) return false; // 명령 응답은 사진 조각이 아님
+            rxBuf.write(v, 0, v.length);
+            while (true) {
+                byte[] b = rxBuf.toByteArray();
+                if (b.length < 4) return true;
+                if (b[0] != 0x52 || b[1] != 0x58) { rxBuf.reset(); return true; }
+                int len = ((b[2] & 0xFF) << 8) | (b[3] & 0xFF);
+                int total = 4 + len + 2;
+                if (b.length < total) return true;
+                rxBuf.reset();
+                if (b.length > total) rxBuf.write(b, total, b.length - total);
+                rxFrame(java.util.Arrays.copyOfRange(b, 4, 4 + len));
+            }
+        }
+    }
+
+    private void rxFrame(byte[] f) {
+        if (f.length < 1) return;
+        int cmd = f[0] & 0xFF;
+        if (cmd == 0x97 && f.length >= 5) { // 시작: 전체 크기
+            rxSize = ((f[1] & 0xFF) << 24) | ((f[2] & 0xFF) << 16) | ((f[3] & 0xFF) << 8) | (f[4] & 0xFF);
+            rxJpeg = new java.io.ByteArrayOutputStream(Math.max(1024, Math.min(rxSize, 2_000_000)));
+        } else if (cmd == 0x98 && f.length > 6) { // 조각: 위치(4) + 데이터 + 체크(1)
+            java.io.ByteArrayOutputStream j = rxJpeg;
+            if (j == null) { j = new java.io.ByteArrayOutputStream(); rxJpeg = j; }
+            j.write(f, 5, f.length - 6);
+        } else if (cmd == 0x99) { // 끝
+            java.io.ByteArrayOutputStream j = rxJpeg;
+            rxJpeg = null;
+            if (j != null) rxDone.offer(j.toByteArray());
+        }
+    }
+
+    /** 와이파이 없이 블루투스로 작은 사진 한 장 (22 31). 안 되면 null. */
+    public byte[] blePhoto(int sec) {
+        if (!danhai() || blePhotoUnsupported) return null;
+        try {
+            rxDone.clear();
+            send(packet(CMD_TAKE_PHOTO, 0x31), false);
+            byte[] j = rxDone.poll(sec, TimeUnit.SECONDS);
+            if (j == null) { log.log(blePhotoOk ? "블루투스 사진이 늦어요 (다음에 다시)" : "블루투스 사진이 안 와요 (이 안경은 와이파이로만 받을 수 있어요)"); if (!blePhotoOk) blePhotoUnsupported = true; return null; }
+            int n = j.length;
+            while (n > 2 && !((j[n - 2] & 0xFF) == 0xFF && (j[n - 1] & 0xFF) == 0xD9)) n--; // JPEG 끝(FFD9)까지만
+            if (j.length < 4 || (j[0] & 0xFF) != 0xFF || (j[1] & 0xFF) != 0xD8) { log.log("블루투스 사진 모양이 이상해요 (" + j.length + "바이트)"); return null; }
+            blePhotoOk = true;
+            log.log("📷 블루투스 사진 받음 (" + (n / 1024) + "KB)");
+            return n < j.length ? java.util.Arrays.copyOf(j, n) : j;
+        } catch (Exception e) {
+            log.log("블루투스 사진 실패: " + e.getMessage());
+            return null;
+        }
+    }
+
     private void deliver(byte[] v) {
+        // 블루투스 사진 통로 ("RX" 틀): 22 31 로 요청하면 작은 JPEG 이 여기로 옴
+        if (!jianyun && rxFeed(v)) return;
         parseBattery(v);
         // 음성 데이터(0x46)는 양이 많아서 큐에는 넣지 않음
         boolean audio = (v.length > 4 && (v[4] & 0xFF) == 0x46) || (jianyun && v.length > 60 && v[0] == 0x02);
+        if (audio && !jianyun && (v[0] & 0xFF) == 0xAC && v.length > 6) {
+            lastAudioAt = System.currentTimeMillis();
+            java.util.function.Consumer<byte[]> sink = audioSink;
+            if (sink != null) { try { sink.accept(java.util.Arrays.copyOfRange(v, 5, v.length - 1)); } catch (Exception ignored) { } }
+            return; // 1초에 50개씩 와서 화면 기록·버튼 처리로는 안 넘김
+        }
         if (!audio) packets.offer(v);
         PacketListener l = listener;
         if (l != null) { try { l.onPacket(v); } catch (Exception ignored) { } }

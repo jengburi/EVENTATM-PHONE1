@@ -304,10 +304,13 @@ public class MainActivity extends Activity implements AppCore.Ui {
         liveSw.setOnClickListener(v -> { saveFields(); core.feature("라이브"); });
         lvh.addView(liveSw);
         lv.addView(lvh);
-        lv.addView(hint("XK 안경·USB 카메라는 몇 초마다 앞을 보며 대화해요. S1Pro·M88 은 시작할 때 한 장 찍고 목소리로 대화해요. 끝내려면 안경 버튼이나 \"그만\"."));
+        lv.addView(hint("XK 안경·USB 카메라·블루투스 사진이 되는 안경은 몇 초마다 앞을 보며 대화해요. 그 밖의 안경은 시작할 때 한 장 찍고 목소리로 대화해요. 끝내려면 안경 버튼이나 \"그만\"."));
         sw(lv, "말 끝나면 바로 대답 (조용해지면 바로 AI가 대답해요)", "liveLocalVad", true);
         sw(lv, "요금 아끼기 (말할 때만 소리·화면 보내기)", "liveSaver", true);
         sw(lv, "저렴한 모델 (글자로 대답 → 휴대폰이 읽어 줌 · 훨씬 쌈)", "liveCheap", false);
+        sw(lv, "안경 AI 버튼 누르면 바로 실시간 대화 (S1Pro 계열 안경 · 한 번 더 누르면 끝)", "btnLive", true);
+        sw(lv, "안경 블루투스 마이크 (통화 연결 없이 안경 소리를 바로 받음 · 음악 안 끊김)", "bleMic", true);
+        sw(lv, "블루투스로 앞 화면 보기 (와이파이 전환 없이 작은 사진으로 대화 중에도 봄)", "blePhoto", true);
         LinearLayout lvc = new LinearLayout(this);
         lvc.setPadding(0, dp(4), 0, dp(4));
         TextView vBtn = chip(lvc, "live", "목소리: " + GlassesLive.VOICE_NAMES[Math.max(0, java.util.Arrays.asList(GlassesLive.VOICE_IDS).indexOf(core.prefs.getString("liveVoice", "")))]);
