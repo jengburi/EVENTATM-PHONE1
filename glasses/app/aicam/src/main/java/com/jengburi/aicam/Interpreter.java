@@ -161,6 +161,114 @@ public class Interpreter {
         }
     }
 
+
+    // ---------------- 수동 통역: 버튼으로 내가 직접 끊기 ----------------
+    // [상대 말] 누르고 → 상대가 다 말하면 다시 누르기 → 한국어로.  [내 말] 누르고 → 다 말하면 다시 누르기 → 외국어로.
+    // 듣는 중에 반대 버튼을 누르면 지금까지 들은 걸 번역하고 바로 그쪽을 듣기 시작해요.
+    private volatile int manualSide = 0; // 0 = 안 듣는 중, 1 = 상대 말, 2 = 내 말
+    private volatile boolean manualStop;
+    private Thread manualThread;
+    private final java.io.ByteArrayOutputStream manualBuf = new java.io.ByteArrayOutputStream();
+    private final java.util.concurrent.ExecutorService manualPool = java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    public int manualSide() { return manualSide; }
+
+    public synchronized void manualPress(boolean foreign) {
+        if (core.key().isEmpty()) { core.say("먼저 앱에 제미나이 API 키를 넣어 주세요"); return; }
+        if (running) stop(); // 자동 통역은 끔
+        int side = foreign ? 1 : 2;
+        int cur = manualSide;
+        if (cur != 0) finishManual();
+        if (cur != side) startManual(side);
+    }
+
+    private void startManual(int side) {
+        core.stopSpeaking();
+        manualStop = false;
+        synchronized (manualBuf) { manualBuf.reset(); }
+        manualSide = side;
+        core.answer(side == 1 ? "🎙 상대 말 듣는 중…\n다 말하면 [상대 말]을 다시 누르세요" : "🎙 내 말 듣는 중…\n다 말하면 [내 말]을 다시 누르세요");
+        manualThread = new Thread(() -> {
+            android.media.AudioManager am = (android.media.AudioManager) core.ctx.getSystemService(android.content.Context.AUDIO_SERVICE);
+            boolean sco = core.prefs.getBoolean("interpGlassesMic", false) && AudioQ.useGlassesMic(am, core::log);
+            android.media.AudioRecord rec = null;
+            try {
+                int rate = 16000, frame = rate / 10;
+                int min = android.media.AudioRecord.getMinBufferSize(rate, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT);
+                rec = new android.media.AudioRecord(sco ? android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION : android.media.MediaRecorder.AudioSource.MIC,
+                        rate, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT, Math.max(min, rate * 2));
+                rec.startRecording();
+                short[] buf = new short[frame];
+                float g = AudioQ.gain(core.ctx);
+                long t0 = System.currentTimeMillis();
+                while (!manualStop) {
+                    int n = rec.read(buf, 0, frame);
+                    if (n <= 0) continue;
+                    AudioQ.applyGain(buf, n, g);
+                    byte[] b = AudioQ.toBytes(buf, n);
+                    synchronized (manualBuf) { manualBuf.write(b, 0, b.length); }
+                    if (System.currentTimeMillis() - t0 > 90000) { core.log("90초가 넘어서 지금까지 들은 걸 번역할게요"); manualStop = true; manualPool.submit(() -> manualPress(side == 1)); }
+                }
+            } catch (SecurityException e) {
+                core.log("마이크 권한이 없어요");
+            } catch (Exception e) {
+                core.log("수동 통역 녹음 오류: " + e.getMessage());
+            } finally {
+                if (rec != null) { try { rec.stop(); } catch (Exception ignored) { } rec.release(); }
+                if (sco) AudioQ.releaseGlassesMic(am);
+            }
+        });
+        manualThread.start();
+    }
+
+    private void finishManual() {
+        int side = manualSide;
+        manualStop = true;
+        try { if (manualThread != null) manualThread.join(600); } catch (InterruptedException ignored) { }
+        byte[] pcm;
+        synchronized (manualBuf) { pcm = manualBuf.toByteArray(); manualBuf.reset(); }
+        manualSide = 0;
+        if (pcm.length < 16000 * 2 / 2) { core.answer("너무 짧아요. 버튼을 누르고 말한 뒤 다시 눌러 주세요"); return; }
+        core.answer("번역 중…");
+        manualPool.submit(() -> translateManual(side, pcm)); // 순서대로 번역
+    }
+
+    private void translateManual(int side, byte[] pcm) {
+        try {
+            byte[] wav = AudioQ.wav(pcm);
+            String tgt = targetCode();
+            if (side == 1) {
+                String r = core.askModel("너는 전문 통역사야. 첨부 오디오는 외국 사람이 한 말이야. 자연스러운 한국어로 번역해.\n"
+                        + "출력은 딱 한 줄: 원래언어코드|한국어번역문\n언어 코드는 " + codeList() + " 중에서 골라 (코드만). "
+                        + "말이 안 들리거나 잡음뿐이면 none 이라고만 답해. 설명이나 따옴표 없이.", null, wav).trim();
+                if (r.startsWith("none") || !r.contains("|")) { core.answer("상대 말을 못 알아들었어요. 다시 해 주세요"); return; }
+                String[] p = r.split("\\|", 2);
+                String src = p[0].trim(), text = p[1].trim();
+                if (text.isEmpty()) return;
+                if (!src.equals("ko") && !src.equals("none") && !src.isEmpty()) lastForeign = src;
+                core.answer("[" + nameOf(src) + " → 한국어]\n" + text);
+                saveManual(nameOf(src) + "→한국어", text);
+                core.speakAndWait(text, Locale.KOREAN, false);
+            } else {
+                String r = core.askModel("너는 전문 통역사야. 첨부 오디오는 한국 사람이 한 말이야. " + nameOf(tgt) + "(" + tgt + ")로 자연스럽게 번역해.\n"
+                        + "번역문만 한 줄로. 말이 안 들리거나 잡음뿐이면 none 이라고만 답해. 설명이나 따옴표 없이.", null, wav).trim();
+                if (r.isEmpty() || r.startsWith("none")) { core.answer("내 말을 못 알아들었어요. 다시 해 주세요"); return; }
+                core.answer("[한국어 → " + nameOf(tgt) + "]\n🗣 " + r);
+                saveManual("한국어→" + nameOf(tgt), r);
+                core.speakAndWait(r, locale(tgt), core.prefs.getBoolean("interpSpeaker", true));
+            }
+        } catch (Exception e) {
+            core.log("수동 통역 오류: " + e.getMessage());
+            core.answer("번역하다 오류가 났어요: " + e.getMessage());
+        } finally {
+            core.resetLanguage();
+        }
+    }
+
+    private void saveManual(String sub, String text) {
+        core.history("수동 통역", sub, text, false);
+    }
+
     // ---------------- 듣기 통역 (뉴스/강의) ----------------
     private void listenLoop() {
         boolean summary = core.prefs.getBoolean("interpSummary", false);

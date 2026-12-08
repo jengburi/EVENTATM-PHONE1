@@ -726,6 +726,15 @@ public class MainActivity extends Activity implements AppCore.Ui {
         convoLabel = (TextView) convoBtn;
         convoBtn.setOnClickListener(v -> { saveFields(); if (core.interp.running) core.interp.stop(); else core.interp.start(false); });
 
+        // 수동 통역: 내가 버튼으로 끊기
+        LinearLayout mc = card(panes[0]);
+        mc.addView(text("✋ 수동 통역 (내가 버튼으로 끊기)", 15, TXT, true));
+        mc.addView(hint("외국인이 말하기 전에 [상대 말]을 누르고, 다 말하면 다시 누르세요 → 한국어로 들려줘요. 내가 말할 땐 [내 말] → 외국어로 휴대폰 스피커에서 말해요. 듣는 중에 반대 버튼을 누르면 지금까지를 번역하고 바로 넘어가요."));
+        manualFBtn = primaryBtn(mc, "🌍 상대 말 듣기");
+        manualFBtn.setOnClickListener(v -> manualInterp(true));
+        manualKBtn = primaryBtn(mc, "🇰🇷 내 말 듣기");
+        manualKBtn.setOnClickListener(v -> manualInterp(false));
+
         // 듣기 통역
         LinearLayout l1 = card(panes[1]);
         cardHead(l1, "ear", T_TEAL, "뉴스, 강의처럼 길게 듣는 말을 통역해요", "계속 듣고 한국어로 들려줘요");
@@ -1569,6 +1578,24 @@ public class MainActivity extends Activity implements AppCore.Ui {
     }
 
     /** 파란 큰 버튼 (가로 꽉 차게) */
+    private TextView manualFBtn, manualKBtn;
+
+    private void manualInterp(boolean foreign) {
+        saveFields();
+        if (core.key().isEmpty()) { toast("먼저 API 키를 넣어 주세요"); return; }
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 3); return;
+        }
+        new Thread(() -> {
+            core.interp.manualPress(foreign);
+            runOnUiThread(() -> {
+                int s = core.interp.manualSide();
+                manualFBtn.setText(s == 1 ? "■ 다 말했어요 → 번역" : "🌍 상대 말 듣기");
+                manualKBtn.setText(s == 2 ? "■ 다 말했어요 → 번역" : "🇰🇷 내 말 듣기");
+            });
+        }).start();
+    }
+
     private TextView primaryBtn(LinearLayout parent, String s) {
         TextView t = text(s, 16, 0xFFFFFFFF, true);
         t.setGravity(Gravity.CENTER);

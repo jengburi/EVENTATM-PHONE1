@@ -1018,6 +1018,14 @@ public class AiCamActivity extends Activity {
         View lv = tile(r1, "📺", "듣기 통역", "뉴스·강의·영상을 계속 한국어로", PURPLE);
         listenLabel = (TextView) ((LinearLayout) lv).getChildAt(1);
         lv.setOnClickListener(v -> toggleInterp(true));
+        interpRow.addView(label("✋ 수동 통역 — 내가 버튼으로 끊기"));
+        LinearLayout rm = row(interpRow);
+        View mf = tile(rm, "🌍", "상대 말", "누르고 → 다 말하면 다시 누르기 → 한국어로", BLUE);
+        manualFLabel = (TextView) ((LinearLayout) mf).getChildAt(1);
+        mf.setOnClickListener(v -> manualInterp(true));
+        View mk = tile(rm, "🇰🇷", "내 말", "누르고 → 다 말하면 다시 누르기 → 외국어로", GREEN);
+        manualKLabel = (TextView) ((LinearLayout) mk).getChildAt(1);
+        mk.setOnClickListener(v -> manualInterp(false));
         LinearLayout r2 = row(interpRow);
         smallBtn(r2, "📜 통역 기록").setOnClickListener(v -> {
             String h;
@@ -1053,7 +1061,29 @@ public class AiCamActivity extends Activity {
         for (int i = 0; i < GAINS.length; i++) if (Math.abs(GAINS[i] - gn) < 0.01f) gs = i;
         String[] gnames = {"1배", "2배", "3배", "4배"};
         chips(interpRow, gnames, 4, gs, i -> prefs.edit().putFloat("micGain", GAINS[i]).apply());
+        interpRow.addView(hintText("✋ 수동 통역: 외국인이 말하기 전에 [상대 말]을 누르고, 다 말하면 다시 누르세요. 내가 말할 땐 [내 말]. 듣는 중에 반대 버튼을 누르면 지금까지를 번역하고 바로 넘어가요."));
         interpRow.addView(hintText("📺 듣기 통역이 '실시간 통역'이에요 (실시간 모드 켜짐). 위의 라이브 버튼을 눌러도 똑같이 실시간 통역이 돼요. 끝내려면 같은 버튼을 다시 누르세요."));
+    }
+
+    private TextView manualFLabel, manualKLabel;
+
+    private void manualInterp(boolean foreign) {
+        saveKey();
+        if (key().isEmpty()) { toast("먼저 API 키를 넣어 주세요"); return; }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 3); return; }
+        if (liveOn()) { live.running = false; liveLabel.setText("라이브 대화"); }
+        if (tcore.interp.running) { tcore.interp.stop(); updateInterp(); }
+        new Thread(() -> {
+            tcore.interp.manualPress(foreign);
+            runOnUiThread(this::updateManual);
+        }).start();
+    }
+
+    private void updateManual() {
+        if (manualFLabel == null || tcore == null) return;
+        int s = tcore.interp.manualSide();
+        manualFLabel.setText(s == 1 ? "■ 다 말했어요 → 번역" : "상대 말");
+        manualKLabel.setText(s == 2 ? "■ 다 말했어요 → 번역" : "내 말");
     }
 
     private TextView hintText(String s) { TextView t = text(s, 12, SUB, false); t.setPadding(0, dp(8), 0, 0); return t; }
