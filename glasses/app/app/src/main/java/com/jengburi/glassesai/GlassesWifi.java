@@ -27,6 +27,7 @@ public class GlassesWifi {
     private android.net.wifi.p2p.WifiP2pManager p2pMgr;
     private android.net.wifi.p2p.WifiP2pManager.Channel p2pCh;
     private boolean p2pOn;
+    private android.os.HandlerThread p2pThread;
 
     private final Context ctx;
     private final GlassesBle.Log log;
@@ -233,26 +234,48 @@ public class GlassesWifi {
     private void connectP2p(String devName) throws Exception {
         final android.net.wifi.p2p.WifiP2pManager m = (android.net.wifi.p2p.WifiP2pManager) ctx.getApplicationContext().getSystemService(Context.WIFI_P2P_SERVICE);
         if (m == null) throw new Exception("이 휴대폰은 와이파이 다이렉트를 지원하지 않아요");
+        if (android.os.Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(android.Manifest.permission.NEARBY_WIFI_DEVICES) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            throw new Exception("'근처 기기' 권한이 꺼져 있어요. 설정 → 애플리케이션 → 쟁부리AI안경 → 권한 → 근처 기기 → 허용 해 주세요");
+        if (ctx.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED && android.os.Build.VERSION.SDK_INT < 33)
+            throw new Exception("위치 권한이 필요해요 (와이파이 다이렉트 찾기)");
         p2pMgr = m;
-        p2pCh = m.initialize(ctx.getApplicationContext(), ctx.getMainLooper(), null);
+        if (p2pThread == null) { p2pThread = new android.os.HandlerThread("p2p"); p2pThread.start(); }
+        p2pCh = m.initialize(ctx.getApplicationContext(), p2pThread.getLooper(), null);
         String ip = p2pGroupOwnerIp(2);
         if (ip == null) {
-            log.log("와이파이 다이렉트로 " + devName + " 찾는 중…");
-            m.discoverPeers(p2pCh, null);
+            log.log("와이파이 다이렉트로 " + devName + " 찾는 중… (최대 40초)");
+            m.stopPeerDiscovery(p2pCh, null);
+            Thread.sleep(300);
             android.net.wifi.p2p.WifiP2pDevice target = null;
-            long end = System.currentTimeMillis() + 20000;
+            long end = System.currentTimeMillis() + 40000, nextDisc = 0;
+            java.util.Set<String> seen = new java.util.LinkedHashSet<>();
             while (target == null && System.currentTimeMillis() < end) {
+                if (System.currentTimeMillis() >= nextDisc) {
+                    final int[] res = {-9};
+                    final CountDownLatch dl = new CountDownLatch(1);
+                    m.discoverPeers(p2pCh, new android.net.wifi.p2p.WifiP2pManager.ActionListener() {
+                        public void onSuccess() { res[0] = -1; dl.countDown(); }
+                        public void onFailure(int r) { res[0] = r; dl.countDown(); }
+                    });
+                    dl.await(3, TimeUnit.SECONDS);
+                    if (res[0] >= 0) log.log("와이파이 다이렉트 찾기 실패 (" + (res[0] == 2 ? "휴대폰이 바빠요" : res[0] == 1 ? "지원 안 함" : "오류 " + res[0]) + ") · 다시 시도");
+                    nextDisc = System.currentTimeMillis() + (res[0] == -1 ? 10000 : 3000);
+                }
                 final android.net.wifi.p2p.WifiP2pDeviceList[] got = {null};
                 final CountDownLatch l = new CountDownLatch(1);
                 m.requestPeers(p2pCh, pl -> { got[0] = pl; l.countDown(); });
                 l.await(3, TimeUnit.SECONDS);
                 if (got[0] != null) for (android.net.wifi.p2p.WifiP2pDevice d : got[0].getDeviceList()) {
                     String n = d.deviceName == null ? "" : d.deviceName;
-                    if (n.equalsIgnoreCase(devName) || (n.toUpperCase().startsWith("AG66") && target == null)) target = d;
+                    if (seen.add(n)) log.log("주변 와이파이 다이렉트 기기: " + (n.isEmpty() ? "(이름 없음)" : n));
+                    if (n.equalsIgnoreCase(devName)) target = d;
+                    else if (target == null && n.toUpperCase().startsWith("AG66")) target = d;
                 }
                 if (target == null) Thread.sleep(1000);
             }
-            if (target == null) throw new Exception("와이파이 다이렉트에서 안경(" + devName + ")이 안 보여요. 휴대폰 와이파이를 켜 주세요");
+            if (target == null) throw new Exception("와이파이 다이렉트에서 안경(" + devName + ")이 안 보여요"
+                    + (seen.isEmpty() ? ". 휴대폰 와이파이와 위치를 켜고, EYEVUE 앱을 완전히 끈 뒤 다시 해 보세요" : " (보인 기기 " + seen.size() + "개)"));
+            m.stopPeerDiscovery(p2pCh, null);
             android.net.wifi.p2p.WifiP2pConfig cfg = new android.net.wifi.p2p.WifiP2pConfig();
             cfg.deviceAddress = target.deviceAddress;
             cfg.wps.setup = android.net.wifi.WpsInfo.PBC;
