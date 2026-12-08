@@ -744,6 +744,29 @@ public class MainActivity extends Activity implements AppCore.Ui {
         summaryBox = sw(l1, "요약해서 듣기 (핵심만 짧게 전해요)", "interpSummary", false);
         liveBox = sw(l1, "실시간 모드 (안 되면 자동으로 기존 방식)", "liveMode", true);
         sw(l1, "바로바로 번역 (긴 말도 2~5초마다 끊어서 번역 · 원문도 같이 보여 줌)", "liveChunk", true);
+        sw(l1, "구글 클라우드 실시간 받아쓰기 (듣기 통역 · 번역 전용 엔진이라 가장 빨라요 · 안 되면 자동으로 제미나이)", "cloudInterp", true);
+        LinearLayout gcRow = new LinearLayout(this);
+        gcRow.setPadding(0, dp(4), 0, dp(4));
+        TextView gcSrc = chip(gcRow, "ear", "듣는 언어: " + CloudInterp.srcName(core.prefs));
+        gcSrc.setOnClickListener(v -> {
+            int sel = Math.max(0, java.util.Arrays.asList(CloudInterp.SRC_CODES).indexOf(core.prefs.getString("cloudSrc", "en-US")));
+            new android.app.AlertDialog.Builder(this).setTitle("듣는 언어 (구글 클라우드)")
+                    .setSingleChoiceItems(CloudInterp.SRC_NAMES, sel, (d, which) -> {
+                        core.prefs.edit().putString("cloudSrc", CloudInterp.SRC_CODES[which]).apply();
+                        gcSrc.setText("듣는 언어: " + CloudInterp.SRC_NAMES[which]);
+                        d.dismiss();
+                    }).show();
+        });
+        l1.addView(gcRow);
+        android.widget.EditText gcKey = edit(l1);
+        gcKey.setHint("구글 클라우드 키 (비우면 제미나이 키를 같이 써요)");
+        gcKey.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        gcKey.setText(core.prefs.getString("gcKey", ""));
+        gcKey.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void afterTextChanged(android.text.Editable s) { core.prefs.edit().putString("gcKey", s.toString().replaceAll("\\s", "")).apply(); }
+        });
         listenBtn = primaryBtn(panes[1], "듣기 통역 시작");
         listenLabel = (TextView) listenBtn;
         listenBtn.setOnClickListener(v -> { saveFields(); if (core.interp.running) core.interp.stop(); else core.interp.start(true); });

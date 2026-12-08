@@ -1049,6 +1049,29 @@ public class AiCamActivity extends Activity {
         sw(interpRow, "듣기 통역은 요약해서", "interpSummary", false);
         sw(interpRow, "통역 실시간 모드 (대화·듣기 통역 모두 · 안 되면 자동으로 기존 방식)", "liveMode", true);
         sw(interpRow, "바로바로 번역 (듣기 통역 · 긴 말도 2~5초마다 끊어서 번역 · 원문도 같이 보여 줌)", "liveChunk", true);
+        sw(interpRow, "구글 클라우드 실시간 받아쓰기 (듣기 통역 · 번역 전용 엔진이라 가장 빨라요 · 안 되면 자동으로 제미나이)", "cloudInterp", true);
+        LinearLayout gcRow = new LinearLayout(this);
+        gcRow.setPadding(0, dp(4), 0, dp(4));
+        TextView gcSrc = chip(gcRow, "ear", "듣는 언어: " + CloudInterp.srcName(prefs));
+        gcSrc.setOnClickListener(v -> {
+            int sel = Math.max(0, java.util.Arrays.asList(CloudInterp.SRC_CODES).indexOf(prefs.getString("cloudSrc", "en-US")));
+            new android.app.AlertDialog.Builder(this).setTitle("듣는 언어 (구글 클라우드)")
+                    .setSingleChoiceItems(CloudInterp.SRC_NAMES, sel, (d, which) -> {
+                        prefs.edit().putString("cloudSrc", CloudInterp.SRC_CODES[which]).apply();
+                        gcSrc.setText("듣는 언어: " + CloudInterp.SRC_NAMES[which]);
+                        d.dismiss();
+                    }).show();
+        });
+        interpRow.addView(gcRow);
+        android.widget.EditText gcKey = edit(interpRow);
+        gcKey.setHint("구글 클라우드 키 (비우면 제미나이 키를 같이 써요)");
+        gcKey.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        gcKey.setText(prefs.getString("gcKey", ""));
+        gcKey.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void afterTextChanged(android.text.Editable s) { prefs.edit().putString("gcKey", s.toString().replaceAll("\\s", "")).apply(); }
+        });
         sw(interpRow, "블루투스 이어폰·안경 마이크 사용 (TV·상대방 소리는 휴대폰이 더 좋아요)", "interpGlassesMic", false);
         sw(interpRow, "결제(유료) 키예요 → 더 빠르게 번역", "paidKey", false);
         interpRow.addView(label("읽는 속도"));

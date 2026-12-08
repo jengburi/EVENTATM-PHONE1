@@ -146,7 +146,10 @@ public class LiveTranslator {
         readyAt = System.currentTimeMillis();
         core.prefs.edit().putString("liveModel", model).apply();
         core.log("실시간 통역 연결됨 (" + model + ")");
-        if (audioOut && twoWay == null) startPlayer(); // 대화 통역은 언어별로 폰 음성으로 읽음
+        // 번역은 휴대폰 한국어 음성으로 읽기 (AI 목소리는 안 들리는 경우가 있어서 기본은 폰 음성 · 설정으로 바꿀 수 있음)
+        useTts = !audioOut || core.prefs.getBoolean("trTts", true) || twoWay != null;
+        if (audioOut && !useTts) startPlayer();
+        core.log(useTts ? "🔊 번역은 휴대폰 한국어 음성으로 읽어 줄게요" : "🔊 번역은 AI 목소리로 읽어 줄게요");
 
         if (bm == null && rec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) core.log("⚠ 마이크가 아직 안 켜졌어요");
         try {
@@ -230,6 +233,7 @@ public class LiveTranslator {
         if (bm != null) bm.stop();
     }
 
+    private volatile boolean useTts = true;
     private volatile String twoWay;
     private int dropped;
     private Locale curLoc = Locale.KOREAN;
@@ -283,7 +287,7 @@ public class LiveTranslator {
             JSONObject outTr = sc.optJSONObject("outputTranscription");
             if (outTr != null) {
                 textCount++;
-                if (twoWay != null) { turnText.append(outTr.optString("text")); flushSentences(false); }
+                if (useTts) { turnText.append(outTr.optString("text")); flushSentences(false); }
                 else addShown(outTr.optString("text"));
             }
             if (sc.optBoolean("turnComplete")) flushSentences(true);

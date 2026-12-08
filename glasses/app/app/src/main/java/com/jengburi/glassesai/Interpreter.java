@@ -278,6 +278,12 @@ public class Interpreter {
         String saved = "";
         try {
             core.sayAndWait(summary ? "요약 통역을 시작할게요" : "듣기 통역을 시작할게요", 6);
+            // 1순위: 구글 클라우드 실시간 받아쓰기 + 번역 (아이뷰 방식 · 요약은 AI가 해야 해서 제외)
+            if (!summary && core.prefs.getBoolean("cloudInterp", true)) {
+                CloudInterp ci = new CloudInterp(core);
+                if (ci.run(() -> running, glassesMic)) { saved = ci.all.toString().trim(); return; }
+                if (!running) return;
+            }
             if (core.prefs.getBoolean("liveMode", true)) {
                 LiveTranslator lt = new LiveTranslator(core);
                 if (lt.run(() -> running, summary, glassesMic)) { saved = lt.all.toString().trim(); return; }
