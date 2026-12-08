@@ -232,6 +232,9 @@ public class GlassesWifi {
     /** AG66: 와이파이 다이렉트로 안경(그룹 주인)에 붙고, 안경 주소를 BASE 로 쓴다. */
     @android.annotation.SuppressLint("MissingPermission")
     private void connectP2p(String devName) throws Exception {
+        String p2pDev = "";
+        int bar = devName.indexOf('|');
+        if (bar >= 0) { p2pDev = devName.substring(bar + 1); devName = devName.substring(0, bar); }
         final android.net.wifi.p2p.WifiP2pManager m = (android.net.wifi.p2p.WifiP2pManager) ctx.getApplicationContext().getSystemService(Context.WIFI_P2P_SERVICE);
         if (m == null) throw new Exception("이 휴대폰은 와이파이 다이렉트를 지원하지 않아요");
         if (android.os.Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(android.Manifest.permission.NEARBY_WIFI_DEVICES) != android.content.pm.PackageManager.PERMISSION_GRANTED)
@@ -243,7 +246,7 @@ public class GlassesWifi {
         p2pCh = m.initialize(ctx.getApplicationContext(), p2pThread.getLooper(), null);
         String ip = p2pGroupOwnerIp(2);
         if (ip == null) {
-            log.log("와이파이 다이렉트로 " + devName + " 찾는 중… (최대 40초)");
+            log.log("와이파이 다이렉트로 " + (p2pDev.isEmpty() ? devName : p2pDev) + " 찾는 중… (최대 40초)");
             m.stopPeerDiscovery(p2pCh, null);
             Thread.sleep(300);
             android.net.wifi.p2p.WifiP2pDevice target = null;
@@ -268,7 +271,8 @@ public class GlassesWifi {
                 if (got[0] != null) for (android.net.wifi.p2p.WifiP2pDevice d : got[0].getDeviceList()) {
                     String n = d.deviceName == null ? "" : d.deviceName;
                     if (seen.add(n)) log.log("주변 와이파이 다이렉트 기기: " + (n.isEmpty() ? "(이름 없음)" : n));
-                    if (n.equalsIgnoreCase(devName)) target = d;
+                    if (n.equalsIgnoreCase(devName) || (!p2pDev.isEmpty() && n.equalsIgnoreCase(p2pDev))) target = d;
+                    else if (target == null && n.toUpperCase().startsWith("DH-WI-")) target = d;
                     else if (target == null && n.toUpperCase().startsWith("AG66")) target = d;
                 }
                 if (target == null) Thread.sleep(1000);

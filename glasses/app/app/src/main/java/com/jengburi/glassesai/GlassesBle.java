@@ -526,8 +526,10 @@ public class GlassesBle {
             clearPackets();
             send(packet(CMD_WIFI_ON, 0x31));
             byte[] r = waitFor(EVT_WIFI_SSID, 12);
-            log.log(r != null ? "안경 와이파이 다이렉트 준비됨" : "준비 신호는 못 받았지만 와이파이 다이렉트로 시도");
-            return GlassesWifi.P2P + p2pName;
+            // 25 응답 = 안경의 와이파이 다이렉트 기기 이름 (블루투스 이름과 다름)
+            String pn = r == null ? "" : new String(r, StandardCharsets.US_ASCII).trim();
+            log.log(r != null ? "안경 와이파이 다이렉트 준비됨: " + pn : "준비 신호는 못 받았지만 와이파이 다이렉트로 시도");
+            return GlassesWifi.P2P + p2pName + (pn.isEmpty() ? "" : "|" + pn);
         }
         clearPackets();
         send(packet(CMD_WIFI_ON, 0x30));
