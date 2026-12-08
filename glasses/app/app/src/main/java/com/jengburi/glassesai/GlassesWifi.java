@@ -280,19 +280,55 @@ public class GlassesWifi {
             if (target == null) throw new Exception("와이파이 다이렉트에서 안경(" + devName + ")이 안 보여요"
                     + (seen.isEmpty() ? ". 휴대폰 와이파이와 위치를 켜고, EYEVUE 앱을 완전히 끈 뒤 다시 해 보세요" : " (보인 기기 " + seen.size() + "개)"));
             m.stopPeerDiscovery(p2pCh, null);
+            Thread.sleep(600);
             android.net.wifi.p2p.WifiP2pConfig cfg = new android.net.wifi.p2p.WifiP2pConfig();
             cfg.deviceAddress = target.deviceAddress;
             cfg.wps.setup = android.net.wifi.WpsInfo.PBC;
             cfg.groupOwnerIntent = 0; // 안경이 그룹 주인
-            log.log("안경에 와이파이 다이렉트 연결 요청… (휴대폰에 초대 창이 뜨면 '수락')");
-            m.connect(p2pCh, cfg, null);
-            ip = p2pGroupOwnerIp(30);
+            log.log("안경 상태: " + p2pStatus(target.status) + " · 연결 방식 PBC=" + target.wpsPbcSupported() + " · 그룹주인=" + target.isGroupOwner());
+            for (int attempt = 1; attempt <= 3 && ip == null; attempt++) {
+                final int[] res = {-9};
+                final CountDownLatch cl = new CountDownLatch(1);
+                m.connect(p2pCh, cfg, new android.net.wifi.p2p.WifiP2pManager.ActionListener() {
+                    public void onSuccess() { res[0] = -1; cl.countDown(); }
+                    public void onFailure(int r) { res[0] = r; cl.countDown(); }
+                });
+                cl.await(5, TimeUnit.SECONDS);
+                log.log("연결 요청 " + attempt + "회: " + (res[0] == -1 ? "접수됨" : res[0] == 2 ? "거절(휴대폰이 바빠요)" : res[0] == -9 ? "응답 없음" : "거절(오류 " + res[0] + ")"));
+                if (res[0] == -1) ip = p2pGroupOwnerIp(25);
+                if (ip != null) break;
+                // 실패: 안경 상태를 보고 취소 후 다시 찾기
+                android.net.wifi.p2p.WifiP2pDevice now = findPeer(m, target.deviceAddress);
+                log.log("연결 안 됨 · 안경 상태: " + (now == null ? "목록에서 사라짐" : p2pStatus(now.status)));
+                m.cancelConnect(p2pCh, null);
+                Thread.sleep(1500);
+                m.discoverPeers(p2pCh, null);
+                Thread.sleep(4000);
+                m.stopPeerDiscovery(p2pCh, null);
+                Thread.sleep(600);
+            }
             if (ip == null) throw new Exception("와이파이 다이렉트 연결이 안 됐어요");
         }
         p2pOn = true; network = null;
         BASE = "http://" + ip + "/";
         log.log("와이파이 다이렉트 연결됨 (안경 주소 " + ip + ")");
         Thread.sleep(800);
+    }
+
+    static String p2pStatus(int st) {
+        switch (st) { case 0: return "연결됨"; case 1: return "초대됨"; case 2: return "실패"; case 3: return "연결 가능"; case 4: return "사용 불가"; default: return "알 수 없음(" + st + ")"; }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private android.net.wifi.p2p.WifiP2pDevice findPeer(android.net.wifi.p2p.WifiP2pManager m, String addr) throws InterruptedException {
+        final android.net.wifi.p2p.WifiP2pDevice[] f = {null};
+        final CountDownLatch l = new CountDownLatch(1);
+        m.requestPeers(p2pCh, pl -> {
+            if (pl != null) for (android.net.wifi.p2p.WifiP2pDevice d : pl.getDeviceList()) if (addr.equalsIgnoreCase(d.deviceAddress)) f[0] = d;
+            l.countDown();
+        });
+        l.await(3, TimeUnit.SECONDS);
+        return f[0];
     }
 
     private String p2pGroupOwnerIp(int sec) throws InterruptedException {
