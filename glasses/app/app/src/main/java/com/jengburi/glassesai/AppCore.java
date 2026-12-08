@@ -384,6 +384,7 @@ public class AppCore {
     }
 
     private void onPacket(byte[] p) {
+        if (ble.cs) return; // G7 알림은 GlassesBle 가 기록함
         if (ble.aix) {
             if (!busy) log("XK 안경 신호: " + GlassesBle.hex(java.util.Arrays.copyOf(p, Math.min(p.length, 16))));
             return;
@@ -827,7 +828,7 @@ public class AppCore {
             return jpeg;
         }
         ble.connect();
-        if (ble.aix) {
+        if (ble.btPhoto()) {
             byte[] jpeg = pushedJpeg;
             if (jpeg != null && System.currentTimeMillis() - pushedAt < 15000) pushedJpeg = null;
             else { say("찍을게요"); jpeg = ble.aixCapture(); }

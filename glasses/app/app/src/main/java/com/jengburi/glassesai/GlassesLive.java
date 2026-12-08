@@ -118,7 +118,7 @@ public class GlassesLive {
     /** 대화 중 화면을 어디서 받나: 0=없음, 1=USB 카메라, 2=XK 안경 */
     private int frameSource() {
         if (core.usbMode()) return 1;
-        if (core.ble.aix && core.ble.isConnected()) return 2;
+        if (core.ble.btPhoto() && core.ble.isConnected()) return 2;
         if (core.ble.danhai() && !GlassesBle.blePhotoUnsupported && core.prefs.getBoolean("blePhoto", true)) return 3;
         return 0;
     }

@@ -74,7 +74,7 @@ public class GlassesBle {
     public boolean isConnected() { return gatt != null && cmdChar != null; }
 
     /** 같은 방식(DANHAI)으로 알려진 안경 이름 앞부분 */
-    static final String[] KNOWN = {"S1PRO", "M88", "XKTWO", "AG66"};
+    static final String[] KNOWN = {"S1PRO", "M88", "XKTWO", "AG66", "AIMB"};
 
     /** 앱에서 고른 안경 주소 (비어 있으면 이름으로 자동 선택) */
     public volatile String preferredAddress = "";
@@ -145,9 +145,9 @@ public class GlassesBle {
                         if (name == null && rec != null) name = rec.getDeviceName();
                         boolean byUuid = false;
                         if (rec != null && rec.getServiceUuids() != null)
-                            for (android.os.ParcelUuid u : rec.getServiceUuids()) if (AIX_SERVICE.equals(u.getUuid())) byUuid = true;
+                            for (android.os.ParcelUuid u : rec.getServiceUuids()) if (AIX_SERVICE.equals(u.getUuid()) || CS_SERVICE.equals(u.getUuid())) byUuid = true;
                         String n = name == null ? "" : name.toUpperCase().replace(" ", "");
-                        if (!byUuid && !n.contains("XKTWO")) return;
+                        if (!byUuid && !n.contains("XKTWO") && !n.contains("AIMB")) return;
                         synchronized (out) {
                             if (seen.add(r.getDevice().getAddress()))
                                 out.add(new String[]{name == null ? "XK 안경" : name, r.getDevice().getAddress()});
@@ -177,7 +177,7 @@ public class GlassesBle {
         try { if (gatt.requestMtu(512)) waitEvent("mtu", 5); } catch (Exception e) { log.log("MTU 요청 응답 없음 (계속 진행)"); }
         gatt.discoverServices();
         waitEvent("services", 15);
-        aix = false;
+        aix = false; cs = false;
         BluetoothGattService s = gatt.getService(SERVICE);
         BluetoothGattService j = gatt.getService(JY_CAM_SERVICE);
         if (s != null) {
@@ -215,8 +215,19 @@ public class GlassesBle {
             }
             log.log("안경 연결 완료 (XK two mini 방식)");
             requestBattery();
+        } else if (gatt.getService(CS_SERVICE) != null) {
+            BluetoothGattService x = gatt.getService(CS_SERVICE);
+            jianyun = false;
+            cmdChar = x.getCharacteristic(CS_WRITE);
+            if (cmdChar == null) throw new Exception("G7 안경 쓰기 통로를 찾지 못했어요");
+            synchronized (csBuf) { csBuf.reset(); }
+            cs = true;
+            enableNotify(x.getCharacteristic(CS_NOTIFY));
+            csName = dev.getName() == null ? "AIMB G7" : dev.getName();
+            log.log("안경 연결 완료 (AIMB G7 방식)");
+            csInit();
         } else {
-            throw new Exception("이 안경의 명령 통로(AA12 / 57FF / 7E40)를 찾지 못했어요. 아직 지원하지 않는 방식이에요");
+            throw new Exception("이 안경의 명령 통로(AA12 / 57FF / 7E40 / C5A0)를 찾지 못했어요. 아직 지원하지 않는 방식이에요");
         }
     }
 
@@ -394,6 +405,7 @@ public class GlassesBle {
     /** XK: AI 인식 촬영 → 블루투스로 사진(JPEG)을 받아 온다. */
     public byte[] aixCapture() throws Exception {
         if (!isConnected()) connect();
+        if (cs) return csCapture();
         long wait = System.currentTimeMillis() + 15000;
         while (!aixBusy.compareAndSet(false, true)) {
             if (System.currentTimeMillis() > wait) throw new Exception("안경이 다른 사진을 보내는 중이에요");
@@ -435,7 +447,8 @@ public class GlassesBle {
         if (!isConnected()) connect();
         synchronized (writeLock) {
             cmdChar.setValue(p);
-            boolean noResp = aix && (cmdChar.getProperties() & BluetoothGattCharacteristic.PROPERTY_WRITE) == 0;
+            boolean noResp = (aix && (cmdChar.getProperties() & BluetoothGattCharacteristic.PROPERTY_WRITE) == 0)
+                    || (cs && (cmdChar.getProperties() & BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0);
             cmdChar.setWriteType(noResp ? BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE : BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
             gattEvents.clear();
             if (!gatt.writeCharacteristic(cmdChar)) throw new Exception("명령 전송 실패");
@@ -468,6 +481,7 @@ public class GlassesBle {
     /** 안경으로 영상 녹화 시작 (현재 M88만) */
     public void startVideo() throws Exception {
         if (jianyun) send(jyPacket(0x0a, 0x03));
+        else if (cs) csSend(0x01, 0x0b, pbInt(1, 1));
         else if (aix) send(aixSet(0x16, 0x04));
         else { send(packet(0x23, 0x00)); log.log("S1Pro 영상 녹화 시작"); } // AB 55 00 03 23 00 23 (버그 리포트로 확인)
         recording = true;
@@ -475,6 +489,7 @@ public class GlassesBle {
 
     public void stopVideo() throws Exception {
         if (jianyun) send(jyPacket(0x0a, 0x04));
+        else if (cs) csSend(0x01, 0x0b, pbInt(1, 0));
         else if (aix) send(aixSet(0x16, 0x00));
         else { send(packet(0x24, 0x00)); log.log("S1Pro 영상 녹화 끝"); } // AB 55 00 03 24 00 24
         recording = false;
@@ -483,6 +498,7 @@ public class GlassesBle {
     public void takePhoto() throws Exception {
         clearPackets();
         if (aix) { send(aixSet(0x16, 0x02)); log.log("찰칵! (안경에 저장)"); return; }
+        if (cs) { csSend(0x01, 0x0a, pbInt(1, 0)); log.log("찰칵! (안경에 저장)"); return; }
         if (jianyun) {
             send(jyPacket(0x0a, 0x02));
             // 파일 수 알림(54 06 NN)을 최대 8초 기다림
@@ -503,6 +519,7 @@ public class GlassesBle {
 
     /** 안경 핫스팟을 켜고 SSID 를 돌려준다. */
     public String wifiOn() throws Exception {
+        if (cs) throw new Exception("G7 안경은 와이파이로 파일 가져오기를 아직 지원하지 않아요 (사진은 블루투스로 받아요)");
         if (aix) throw new Exception("XK 안경은 와이파이로 파일 가져오기를 아직 지원하지 않아요 (사진은 블루투스로 받아요)");
         if (jianyun) {
             // 54 13 01 → 안경 와이파이(AP) 켜기, 54 13 02 / 54 04 02 = 준비 완료
@@ -541,14 +558,14 @@ public class GlassesBle {
     }
 
     public void transferEnd() {
-        if (aix) return;
+        if (aix || cs) return;
         if (jianyun) { try { sendBase(p20(0x54, 0x13, 0x00)); } catch (Exception ignored) { } return; }
         try { send(packet(CMD_TRANSFER_END, 0x30, 0x01)); } catch (Exception ignored) { }
     }
 
     public void close() {
         if (gatt != null) { try { gatt.disconnect(); gatt.close(); } catch (Exception ignored) { } }
-        gatt = null; cmdChar = null; battChar = null; aix = false;
+        gatt = null; cmdChar = null; battChar = null; aix = false; cs = false;
     }
 
     private final BluetoothGattCallback callback = new BluetoothGattCallback() {
@@ -573,6 +590,7 @@ public class GlassesBle {
             if (value == null) return;
             if (BATT_LEVEL.equals(c.getUuid())) { if (value.length > 0) setStdBattery(value[0]); return; }
             if (aix) { aixFeed(value.clone()); return; }
+            if (cs) { csFeed(value.clone()); return; }
             deliver(value.clone());
         }
         @SuppressWarnings("deprecation")
@@ -583,6 +601,7 @@ public class GlassesBle {
             if (v == null) return;
             if (BATT_LEVEL.equals(c.getUuid())) { if (v.length > 0) setStdBattery(v[0]); return; }
             if (aix) { aixFeed(v.clone()); return; }
+            if (cs) { csFeed(v.clone()); return; }
             deliver(v.clone());
         }
     };
@@ -621,6 +640,7 @@ public class GlassesBle {
         try {
             if (!isConnected()) return;
             if (aix) { if (battChar != null) gatt.readCharacteristic(battChar); return; }
+            if (cs) { csSend(0x00, 0x01, new byte[0]); return; }
             if (jianyun) sendBase(p20(0x0b)); else send(packet(0x17, 0x00));
         } catch (Exception ignored) { }
     }
@@ -631,7 +651,10 @@ public class GlassesBle {
     public volatile long lastAudioAt;
 
     /** S1Pro·AG66 같은 AB55/AC55 명령 방식 안경인지 */
-    public boolean danhai() { return isConnected() && !aix && !jianyun; }
+    public boolean danhai() { return isConnected() && !aix && !jianyun && !cs; }
+
+    /** 블루투스로 사진을 바로 받는 안경 (XK · AIMB G7) */
+    public boolean btPhoto() { return aix || cs; }
 
     private final java.io.ByteArrayOutputStream rxBuf = new java.io.ByteArrayOutputStream();
     private volatile java.io.ByteArrayOutputStream rxJpeg;
@@ -713,5 +736,185 @@ public class GlassesBle {
         if (!audio) packets.offer(v);
         PacketListener l = listener;
         if (l != null) { try { l.onPacket(v); } catch (Exception ignored) { } }
+    }
+    // ── AIMB G7 (DZZ 앱) 방식 ──
+    // 틀: 'C' 'S' | 종류(0=요청 1=응답 2=알림) | 00 | 묶음 | 명령 | 번호(4, 작은끝) | 길이(2, 작은끝) | 프로토콜 버퍼
+    static final UUID CS_SERVICE = uuid16(0xC5A0), CS_WRITE = uuid16(0xC5A1), CS_NOTIFY = uuid16(0xC5A2);
+    public volatile boolean cs;
+    private volatile String csName = "AIMB G7";
+    private int csSeq = 0;
+    private final java.io.ByteArrayOutputStream csBuf = new java.io.ByteArrayOutputStream();
+    private final LinkedBlockingQueue<int[]> csEvt = new LinkedBlockingQueue<>(); // {묶음, 명령, 값}
+    private final Object csImgLock = new Object();
+    private volatile byte[] csImg; private volatile int csImgSize = -1, csImgGot;
+    private final LinkedBlockingQueue<byte[]> csImgDone = new LinkedBlockingQueue<>();
+    private final java.util.concurrent.atomic.AtomicBoolean csBusy = new java.util.concurrent.atomic.AtomicBoolean();
+
+    public String csName() { return csName; }
+
+    static byte[] pbInt(int field, long v) {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        pbVar(o, (long) field << 3); pbVar(o, v);
+        return o.toByteArray();
+    }
+    static byte[] pbStr(int field, String v) {
+        byte[] b = v.getBytes(StandardCharsets.UTF_8);
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        pbVar(o, ((long) field << 3) | 2); pbVar(o, b.length); o.write(b, 0, b.length);
+        return o.toByteArray();
+    }
+    static void pbVar(java.io.ByteArrayOutputStream o, long v) { while ((v & ~0x7FL) != 0) { o.write((int) ((v & 0x7F) | 0x80)); v >>>= 7; } o.write((int) v); }
+    static byte[] cat(byte[]... a) { java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream(); for (byte[] b : a) o.write(b, 0, b.length); return o.toByteArray(); }
+
+    private final java.util.concurrent.ExecutorService csIo = java.util.concurrent.Executors.newSingleThreadExecutor();
+    /** 블루투스 알림 처리 중에는 바로 쓰지 않고 따로 보냄 */
+    private void csLater(int group, int cmd, byte[] pb) {
+        csIo.execute(() -> { try { csSend(group, cmd, pb); } catch (Exception e) { log.log("G7 응답 실패: " + e.getMessage()); } });
+    }
+    void csSend(int group, int cmd, byte[] pb) throws Exception {
+        int seq;
+        synchronized (csBuf) { seq = ++csSeq; }
+        byte[] f = new byte[12 + pb.length];
+        f[0] = 'C'; f[1] = 'S'; f[2] = 0; f[3] = 0; f[4] = (byte) group; f[5] = (byte) cmd;
+        f[6] = (byte) seq; f[7] = (byte) (seq >> 8); f[8] = (byte) (seq >> 16); f[9] = (byte) (seq >> 24);
+        f[10] = (byte) pb.length; f[11] = (byte) (pb.length >> 8);
+        System.arraycopy(pb, 0, f, 12, pb.length);
+        send(f, false);
+    }
+
+    /** 연결 직후: 버전 · 시간 · 언어(한국어) · 배터리 */
+    private void csInit() {
+        try {
+            csSend(0x00, 0x00, new byte[0]);
+            int tz = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000;
+            csSend(0x01, 0x00, cat(pbInt(1, System.currentTimeMillis()), pbInt(2, tz), pbInt(3, 0), pbInt(4, 1)));
+            csSend(0x01, 0x01, pbStr(1, "ko"));
+            csSend(0x00, 0x01, new byte[0]);
+        } catch (Exception e) { log.log("G7 초기 설정 실패: " + e.getMessage()); }
+    }
+
+    /** 알림 조각을 모아 완성된 CS 틀만 처리 */
+    private void csFeed(byte[] v) {
+        synchronized (csBuf) {
+            if (csBuf.size() == 0 && (v.length < 2 || v[0] != 'C' || v[1] != 'S')) return;
+            csBuf.write(v, 0, v.length);
+            while (true) {
+                byte[] b = csBuf.toByteArray();
+                if (b.length < 12) return;
+                if (b[0] != 'C' || b[1] != 'S') { csBuf.reset(); return; }
+                int len = (b[10] & 0xFF) | ((b[11] & 0xFF) << 8);
+                if (b.length < 12 + len) return;
+                csBuf.reset();
+                if (b.length > 12 + len) csBuf.write(b, 12 + len, b.length - 12 - len);
+                try { csFrame(b[2] & 0xFF, b[4] & 0xFF, b[5] & 0xFF, java.util.Arrays.copyOfRange(b, 12, 12 + len)); }
+                catch (Exception e) { log.log("G7 신호 해석 실패: " + e.getMessage()); }
+            }
+        }
+    }
+
+    /** 프로토콜 버퍼에서 정수 필드 하나 (없으면 -1) */
+    static long pbGet(byte[] b, int want) {
+        int i = 0;
+        while (i < b.length) {
+            long k = 0; int s = 0;
+            while (true) { int x = b[i++] & 0xFF; k |= (long) (x & 0x7F) << s; s += 7; if (x < 0x80) break; }
+            int f = (int) (k >>> 3), w = (int) (k & 7);
+            if (w == 0) {
+                long v = 0; s = 0;
+                while (true) { int x = b[i++] & 0xFF; v |= (long) (x & 0x7F) << s; s += 7; if (x < 0x80) break; }
+                if (f == want) return v;
+            } else if (w == 2) {
+                long l = 0; s = 0;
+                while (true) { int x = b[i++] & 0xFF; l |= (long) (x & 0x7F) << s; s += 7; if (x < 0x80) break; }
+                i += (int) l;
+            } else if (w == 5) i += 4; else if (w == 1) i += 8; else break;
+        }
+        return -1;
+    }
+    /** 프로토콜 버퍼에서 바이트 필드 하나 (없으면 null) */
+    static byte[] pbBytes(byte[] b, int want) {
+        int i = 0;
+        while (i < b.length) {
+            long k = 0; int s = 0;
+            while (true) { int x = b[i++] & 0xFF; k |= (long) (x & 0x7F) << s; s += 7; if (x < 0x80) break; }
+            int f = (int) (k >>> 3), w = (int) (k & 7);
+            if (w == 0) { while ((b[i++] & 0x80) != 0) { } }
+            else if (w == 2) {
+                long l = 0; s = 0;
+                while (true) { int x = b[i++] & 0xFF; l |= (long) (x & 0x7F) << s; s += 7; if (x < 0x80) break; }
+                if (f == want) return java.util.Arrays.copyOfRange(b, i, (int) Math.min(b.length, i + l));
+                i += (int) l;
+            } else if (w == 5) i += 4; else if (w == 1) i += 8; else break;
+        }
+        return null;
+    }
+
+    private void csFrame(int type, int g, int c, byte[] pb) throws Exception {
+        int key = (g << 8) | c;
+        if (key == 0x0305) { // 사진 조각 {1=번호, 2=데이터}
+            byte[] d = pbBytes(pb, 2);
+            if (d == null) return;
+            synchronized (csImgLock) {
+                if (csImg == null) return;
+                int off = csImgGot; // 조각은 순서대로 옴 (크기는 220/144 바이트로 섞여 있음)
+                if (off + d.length > csImg.length) csImg = java.util.Arrays.copyOf(csImg, off + d.length);
+                System.arraycopy(d, 0, csImg, off, d.length);
+                csImgGot = Math.max(csImgGot, off + d.length);
+            }
+            return;
+        }
+        if (key == 0x0001) { long b = pbGet(pb, 2); if (b >= 0 && b <= 100) battery = (int) b; }
+        if (type == 2 && key == 0x0007) { csLater(0x00, 0x07, pb); return; } // 1분마다 오는 확인 → 그대로 돌려줌
+        if (type == 2 && key == 0x0304) { // 사진 보내기 시작 {4=종류, 5=크기}
+            long size = pbGet(pb, 5);
+            synchronized (csImgLock) { csImgSize = (int) size; csImg = new byte[(int) Math.max(1024, Math.min(size, 3_000_000))]; csImgGot = 0; }
+            log.log("G7 사진 받기 시작 (" + (size / 1024) + "KB)");
+            csLater(0x03, 0x02, pbInt(1, 0));
+            return;
+        }
+        if (type == 2 && key == 0x0306) { // 사진 다 보냄
+            byte[] img;
+            synchronized (csImgLock) { img = csImg == null ? null : java.util.Arrays.copyOf(csImg, csImgSize > 0 ? Math.min(csImgSize, csImg.length) : csImgGot); csImg = null; }
+            csLater(0x03, 0x02, pbInt(1, 4));
+            if (img != null) {
+                if (!csBusy.get()) { // 앱이 요청하지 않은 사진 → 안경 버튼으로 찍은 것
+                    FileListener l = fileListener;
+                    if (l != null) new Thread(() -> l.onFile(img)).start();
+                } else csImgDone.offer(img);
+            }
+            return;
+        }
+        if (type == 2 && key != 0x0006 && key != 0x0001) {
+            csEvt.offer(new int[]{g, c, (int) pbGet(pb, 1)});
+            log.log("G7 알림 " + String.format("%02X%02X", g, c) + " " + hex(java.util.Arrays.copyOf(pb, Math.min(pb.length, 24))));
+            PacketListener l = listener;
+            if (l != null) { try { l.onPacket(new byte[]{'C', 'S', 2, (byte) g, (byte) c}); } catch (Exception ignored) { } }
+        }
+    }
+
+    /** G7: AI 촬영 → 블루투스로 JPEG (640×480) */
+    private byte[] csCapture() throws Exception {
+        long wait = System.currentTimeMillis() + 15000;
+        while (!csBusy.compareAndSet(false, true)) {
+            if (System.currentTimeMillis() > wait) throw new Exception("안경이 다른 사진을 보내는 중이에요");
+            Thread.sleep(200);
+        }
+        try {
+            csImgDone.clear();
+            // DZZ 앱과 같은 순서: 준비 → 전송 상태 초기화 → AI 촬영
+            csSend(0x03, 0x03, new byte[0]);
+            csSend(0x03, 0x02, pbInt(1, 0));
+            csSend(0x03, 0x02, pbInt(1, 2));
+            Thread.sleep(300);
+            csSend(0x01, 0x0a, pbInt(1, 1));
+            byte[] j = csImgDone.poll(15, TimeUnit.SECONDS);
+            if (j == null) throw new Exception("G7 안경이 사진을 보내지 않았어요");
+            int n = j.length;
+            while (n > 2 && !((j[n - 2] & 0xFF) == 0xFF && (j[n - 1] & 0xFF) == 0xD9)) n--;
+            if (n <= 2) n = j.length;
+            if (j.length < 4 || (j[0] & 0xFF) != 0xFF || (j[1] & 0xFF) != 0xD8) throw new Exception("G7 사진 모양이 이상해요 (" + j.length + "바이트)");
+            log.log("📷 G7 사진 받음 (" + (n / 1024) + "KB)");
+            return n < j.length ? java.util.Arrays.copyOf(j, n) : j;
+        } finally { csBusy.set(false); }
     }
 }
