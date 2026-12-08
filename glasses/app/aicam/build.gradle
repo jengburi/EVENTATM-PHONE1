@@ -6,8 +6,8 @@ android {
         applicationId 'com.jengburi.aicam'
         minSdk 29
         targetSdk 34
-        versionCode 74
-        versionName '3.12.2'
+        versionCode 75
+        versionName '3.12.3'
     }
     signingConfigs {
         fixedDebug {

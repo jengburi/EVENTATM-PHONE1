@@ -148,8 +148,10 @@ public class LiveTranslator {
         core.log("실시간 통역 연결됨 (" + model + ")");
         // 번역은 휴대폰 한국어 음성으로 읽기 (AI 목소리는 안 들리는 경우가 있어서 기본은 폰 음성 · 설정으로 바꿀 수 있음)
         useTts = !audioOut || core.prefs.getBoolean("trTts", true) || twoWay != null;
+        silent = twoWay == null && core.prefs.getBoolean("trSilent", false);
+        if (silent) useTts = true; // 말 없는 모드: AI 목소리도 폰 음성도 없이 글자만
         if (audioOut && !useTts) startPlayer();
-        core.log(useTts ? "🔊 번역은 휴대폰 한국어 음성으로 읽어 줄게요" : "🔊 번역은 AI 목소리로 읽어 줄게요");
+        core.log(silent ? "🔇 말 없이 자막만 보여 줄게요" : useTts ? "🔊 번역은 휴대폰 한국어 음성으로 읽어 줄게요" : "🔊 번역은 AI 목소리로 읽어 줄게요");
 
         if (bm == null && rec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) core.log("⚠ 마이크가 아직 안 켜졌어요");
         try {
@@ -234,6 +236,7 @@ public class LiveTranslator {
     }
 
     private volatile boolean useTts = true;
+    private volatile boolean silent;
     private volatile String twoWay;
     private int dropped;
     private Locale curLoc = Locale.KOREAN;
@@ -313,7 +316,7 @@ public class LiveTranslator {
         if (sent.isEmpty()) return;
         addShown(twoWay != null && !curLoc.getLanguage().equals("ko") ? "🗣 " + sent : sent);
         // 밀리면 빠르게 읽기
-        core.speakQueuedFast(sent, curLoc, core.isSpeaking());
+        if (!silent) core.speakQueuedFast(sent, curLoc, core.isSpeaking());
     }
 
     private void addShown(String s) {

@@ -47,8 +47,14 @@ public class CloudInterp {
             .readTimeout(0, TimeUnit.MILLISECONDS).build();
     private volatile String fatal;      // 키·권한 문제 같은 되돌릴 수 없는 오류
     private volatile int finals, translated;
+    // 말 없는 모드: 읽지 않고 글자만 → 말하는 도중에도 한국어가 바로바로 바뀜
+    private final boolean silent;
+    private final ExecutorService livePool = Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicBoolean liveBusy = new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile String livePending, liveKo = "";
+    private volatile int gen;
 
-    CloudInterp(TCore core) { this.core = core; }
+    CloudInterp(TCore core) { this.core = core; silent = core.prefs.getBoolean("trSilent", false); }
 
     String key() {
         String k = core.prefs.getString("gcKey", "").trim();
@@ -68,7 +74,7 @@ public class CloudInterp {
         core.log("🎤 마이크: " + (sco ? "블루투스" : MicPick.apply(core.ctx, rec)));
         rec.startRecording();
         float g = AudioQ.gain(core.ctx);
-        core.log("☁ 구글 클라우드 실시간 받아쓰기 + 번역으로 통역할게요 (" + srcName() + ")");
+        core.log("☁ 구글 클라우드 실시간 받아쓰기 + 번역으로 통역할게요 (" + srcName() + (silent ? " · 말 없이 자막만" : "") + ")");
         short[] buf = new short[1600];
         try {
             while (running.get() && fatal == null) {
@@ -92,6 +98,7 @@ public class CloudInterp {
             try { rec.stop(); } catch (Exception ignored) { } try { rec.release(); } catch (Exception ignored) { }
             if (sco) AudioQ.releaseGlassesMic(am);
             trPool.shutdown();
+            livePool.shutdownNow();
             try { trPool.awaitTermination(3, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
         }
         if (fatal != null) {
@@ -230,8 +237,8 @@ public class CloudInterp {
                     else r.skip();
                 }
                 if (text.trim().isEmpty()) continue;
-                if (fin) { finals++; synchronized (interim) { interim.setLength(0); } translate(text.trim()); }
-                else { synchronized (interim) { interim.setLength(0); interim.append(text.trim()); } refresh(); }
+                if (fin) { finals++; gen++; liveKo = ""; livePending = null; synchronized (interim) { interim.setLength(0); } translate(text.trim()); }
+                else { synchronized (interim) { interim.setLength(0); interim.append(text.trim()); } refresh(); if (silent) liveTranslate(text.trim()); }
             } else p.skip();
         }
     }
@@ -239,10 +246,7 @@ public class CloudInterp {
     private void translate(String text) {
         trPool.submit(() -> {
             try {
-                JSONObject body = new JSONObject().put("q", text).put("target", "ko").put("format", "text");
-                Request r = new Request.Builder().url(TR).header("x-goog-api-key", key())
-                        .post(RequestBody.create(body.toString(), MediaType.get("application/json"))).build();
-                try (Response resp = http.newCall(r).execute()) {
+                try (Response resp = trCall(text)) {
                     String s = resp.body() != null ? resp.body().string() : "";
                     if (resp.code() != 200) {
                         String why = s.length() > 160 ? s.substring(0, 160) : s;
@@ -257,10 +261,51 @@ public class CloudInterp {
                     if (ko.isEmpty()) return;
                     translated++;
                     addShown(ko);
-                    core.speakQueuedFast(ko, Locale.KOREAN, core.isSpeaking()); // 밀리면 빠르게 읽기
+                    if (!silent) core.speakQueuedFast(ko, Locale.KOREAN, core.isSpeaking()); // 밀리면 빠르게 읽기
                 }
             } catch (Exception e) { core.log("☁ 번역 오류: " + e.getMessage()); }
         });
+    }
+
+    private Response trCall(String text) throws Exception {
+        JSONObject body = new JSONObject().put("q", text).put("target", "ko").put("format", "text");
+        Request r = new Request.Builder().url(TR).header("x-goog-api-key", key())
+                .post(RequestBody.create(body.toString(), MediaType.get("application/json"))).build();
+        return http.newCall(r).execute();
+    }
+
+    /** 말하는 도중의 원문도 바로 번역 (가장 최근 것만 · 0.35초 간격) */
+    private void liveTranslate(String text) {
+        livePending = text;
+        if (liveBusy.getAndSet(true)) return;
+        try {
+            livePool.submit(() -> {
+                String last = null; long lastAt = 0;
+                try {
+                    while (true) {
+                        String t = livePending;
+                        if (t == null || t.equals(last)) {
+                            liveBusy.set(false);
+                            t = livePending;
+                            if (t == null || t.equals(last) || liveBusy.getAndSet(true)) return;
+                        }
+                        long wait = 350 - (System.currentTimeMillis() - lastAt);
+                        if (wait > 0) { Thread.sleep(wait); t = livePending; if (t == null) continue; }
+                        last = t; lastAt = System.currentTimeMillis();
+                        int g0 = gen;
+                        try (Response resp = trCall(t)) {
+                            if (resp.code() != 200 || resp.body() == null) continue;
+                            JSONObject o = new JSONObject(resp.body().string()).getJSONObject("data").getJSONArray("translations").getJSONObject(0);
+                            if ("ko".equals(o.optString("detectedSourceLanguage"))) continue;
+                            String ko = android.text.Html.fromHtml(o.optString("translatedText")).toString().trim();
+                            if (g0 == gen && !ko.isEmpty()) { liveKo = ko; refresh(); }
+                        }
+                    }
+                } catch (Exception ignored) {
+                    liveBusy.set(false);
+                }
+            });
+        } catch (Exception e) { liveBusy.set(false); }
     }
 
     private void addShown(String s) {
@@ -272,6 +317,8 @@ public class CloudInterp {
         String shown;
         synchronized (all) { shown = all.length() > 800 ? "…" + all.substring(all.length() - 800) : all.toString().trim(); }
         String o; synchronized (interim) { o = interim.toString(); }
+        String lk = liveKo;
+        if (!o.isEmpty() && !lk.isEmpty()) shown = (shown.isEmpty() ? "" : shown + "\n\n") + "▶ " + lk;
         if (!o.isEmpty()) shown = (shown.isEmpty() ? "" : shown + "\n\n") + "🎧 " + (o.length() > 140 ? "…" + o.substring(o.length() - 140) : o);
         core.answer(shown);
     }

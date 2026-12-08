@@ -1050,6 +1050,7 @@ public class AiCamActivity extends Activity {
         sw(interpRow, "통역 실시간 모드 (대화·듣기 통역 모두 · 안 되면 자동으로 기존 방식)", "liveMode", true);
         sw(interpRow, "바로바로 번역 (듣기 통역 · 긴 말도 2~5초마다 끊어서 번역 · 원문도 같이 보여 줌)", "liveChunk", true);
         sw(interpRow, "구글 클라우드 실시간 받아쓰기 (듣기 통역 · 번역 전용 엔진이라 가장 빨라요 · 안 되면 자동으로 제미나이)", "cloudInterp", true);
+        sw(interpRow, "말 없이 자막만 (듣기 통역 · 읽어 주지 않고 글자만 · 말하는 도중에도 한국어가 바로바로 바뀌어서 가장 빨라요)", "trSilent", false);
         LinearLayout gcRow = new LinearLayout(this);
         gcRow.setPadding(0, dp(4), 0, dp(4));
         TextView gcSrc = chip(gcRow, "ear", "듣는 언어: " + CloudInterp.srcName(prefs));
