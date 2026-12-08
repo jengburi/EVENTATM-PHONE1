@@ -749,9 +749,9 @@ public class MainActivity extends Activity implements AppCore.Ui {
         gcRow.setPadding(0, dp(4), 0, dp(4));
         TextView gcSrc = chip(gcRow, "ear", "듣는 언어: " + CloudInterp.srcName(core.prefs));
         gcSrc.setOnClickListener(v -> {
-            int sel = Math.max(0, java.util.Arrays.asList(CloudInterp.SRC_CODES).indexOf(core.prefs.getString("cloudSrc", "en-US")));
+            int gsel = Math.max(0, java.util.Arrays.asList(CloudInterp.SRC_CODES).indexOf(core.prefs.getString("cloudSrc", "en-US")));
             new android.app.AlertDialog.Builder(this).setTitle("듣는 언어 (구글 클라우드)")
-                    .setSingleChoiceItems(CloudInterp.SRC_NAMES, sel, (d, which) -> {
+                    .setSingleChoiceItems(CloudInterp.SRC_NAMES, gsel, (d, which) -> {
                         core.prefs.edit().putString("cloudSrc", CloudInterp.SRC_CODES[which]).apply();
                         gcSrc.setText("듣는 언어: " + CloudInterp.SRC_NAMES[which]);
                         d.dismiss();
