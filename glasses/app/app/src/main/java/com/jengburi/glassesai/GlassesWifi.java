@@ -279,12 +279,10 @@ public class GlassesWifi {
             }
             if (target == null) throw new Exception("와이파이 다이렉트에서 안경(" + devName + ")이 안 보여요"
                     + (seen.isEmpty() ? ". 휴대폰 와이파이와 위치를 켜고, EYEVUE 앱을 완전히 끈 뒤 다시 해 보세요" : " (보인 기기 " + seen.size() + "개)"));
-            m.stopPeerDiscovery(p2pCh, null);
-            Thread.sleep(600);
             android.net.wifi.p2p.WifiP2pConfig cfg = new android.net.wifi.p2p.WifiP2pConfig();
             cfg.deviceAddress = target.deviceAddress;
             cfg.wps.setup = android.net.wifi.WpsInfo.PBC;
-            cfg.groupOwnerIntent = 0; // 안경이 그룹 주인
+            // EYEVUE 와 똑같이: 그룹 주인 선호값은 기본(-1), 찾기 도중에 바로 연결 요청
             log.log("안경 상태: " + p2pStatus(target.status) + " · 연결 방식 PBC=" + target.wpsPbcSupported() + " · 그룹주인=" + target.isGroupOwner());
             for (int attempt = 1; attempt <= 3 && ip == null; attempt++) {
                 final int[] res = {-9};
@@ -303,9 +301,7 @@ public class GlassesWifi {
                 m.cancelConnect(p2pCh, null);
                 Thread.sleep(1500);
                 m.discoverPeers(p2pCh, null);
-                Thread.sleep(4000);
-                m.stopPeerDiscovery(p2pCh, null);
-                Thread.sleep(600);
+                Thread.sleep(3500);
             }
             if (ip == null) throw new Exception("와이파이 다이렉트 연결이 안 됐어요");
         }
@@ -331,18 +327,22 @@ public class GlassesWifi {
         return f[0];
     }
 
+    private String lastSt;
     private String p2pGroupOwnerIp(int sec) throws InterruptedException {
         long end = System.currentTimeMillis() + sec * 1000L;
         do {
             final String[] ip = {null};
             final CountDownLatch l = new CountDownLatch(1);
+            final String[] st = {null};
             p2pMgr.requestConnectionInfo(p2pCh, info -> {
                 if (info != null && info.groupFormed && !info.isGroupOwner && info.groupOwnerAddress != null)
                     ip[0] = info.groupOwnerAddress.getHostAddress();
+                if (info != null && info.groupFormed && info.isGroupOwner) st[0] = "휴대폰이 그룹 주인이 됨 (안경 주소를 모름)";
                 l.countDown();
             });
             l.await(3, TimeUnit.SECONDS);
             if (ip[0] != null) return ip[0];
+            if (st[0] != null && !st[0].equals(lastSt)) { lastSt = st[0]; log.log(st[0]); }
             Thread.sleep(700);
         } while (System.currentTimeMillis() < end);
         return null;
