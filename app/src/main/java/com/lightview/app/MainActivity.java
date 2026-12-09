@@ -96,6 +96,17 @@ public class MainActivity extends Activity implements SensorEventListener {
         touchpad = buildTouchpad();
         touchpad.setVisibility(View.GONE);
         rootFrame.addView(touchpad, new FrameLayout.LayoutParams(-1, -1));
+        // Keep buttons out from under the status bar / navigation bar (Android 15 draws edge to edge)
+        if (Build.VERSION.SDK_INT >= 30) {
+            rootFrame.setOnApplyWindowInsetsListener((v, insets) -> {
+                android.graphics.Insets b = insets.getInsets(
+                        android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                v.setPadding(b.left, b.top, b.right, b.bottom);
+                return insets;
+            });
+        } else {
+            rootFrame.setFitsSystemWindows(true);
+        }
         setContentView(rootFrame);
 
         IntentFilter f = new IntentFilter(ACTION_USB_PERMISSION);
