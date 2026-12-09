@@ -46,7 +46,7 @@ import java.util.Locale;
  *  - optionally another app on a separate virtual display (if the phone allows it)
  * A cursor (head gaze or phone laser pointer) plus a phone touchpad controls the web panels.
  */
-public class LightService extends Service implements LightImu.Listener {
+public class LightService extends Service implements LightImu.Listener, android.hardware.SensorEventListener {
 
     public static final String EXTRA_RESULT_CODE = "resultCode";
     public static final String EXTRA_DATA = "data";
@@ -149,6 +149,137 @@ public class LightService extends Service implements LightImu.Listener {
     void setPhoneOrientation(float yaw, float pitch) {
         phoneYaw = yaw;
         phonePitch = pitch;
+    }
+
+    // ----- phone laser pointer (sensor runs here so it also works over other apps) -----
+
+    private final float[] rotation = new float[9];
+    private volatile boolean haveRotation;
+    /** Which phone axis is the "laser": 0 = top edge (held flat like a remote), 1 = back (held upright). */
+    private int pointAxis;
+    private boolean sensorOn;
+    private FloatingControl floating;
+
+    void setPhonePointer(boolean on) {
+        phonePointerOn = on;
+        android.hardware.SensorManager sm = (android.hardware.SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        if (on && !sensorOn) {
+            android.hardware.Sensor rv = sm.getDefaultSensor(android.hardware.Sensor.TYPE_GAME_ROTATION_VECTOR);
+            if (rv != null) {
+                sm.registerListener(this, rv, android.hardware.SensorManager.SENSOR_DELAY_GAME);
+                sensorOn = true;
+            }
+            // first reading arrives shortly; align once it does
+            main.postDelayed(this::calibratePointerAuto, 250);
+        } else if (!on && sensorOn) {
+            sm.unregisterListener(this);
+            sensorOn = false;
+        }
+        if (floating != null) floating.refreshLabels();
+    }
+
+    @Override
+    public void onSensorChanged(android.hardware.SensorEvent event) {
+        android.hardware.SensorManager.getRotationMatrixFromVector(rotation, event.values);
+        haveRotation = true;
+        updatePhoneAngles();
+    }
+
+    @Override
+    public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) {
+    }
+
+    private void updatePhoneAngles() {
+        float dx, dy, dz;
+        if (pointAxis == 0) { // top edge (+y)
+            dx = rotation[1];
+            dy = rotation[4];
+            dz = rotation[7];
+        } else {              // out of the back of the phone (-z)
+            dx = -rotation[2];
+            dy = -rotation[5];
+            dz = -rotation[8];
+        }
+        phoneYaw = (float) Math.toDegrees(Math.atan2(-dx, dy));                              // left = +
+        phonePitch = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, dz))));     // up = +
+    }
+
+    /** Picks the phone axis closest to level (how the phone is held), then aligns it with the gaze. */
+    void calibratePointerAuto() {
+        if (haveRotation) {
+            pointAxis = Math.abs(rotation[7]) <= Math.abs(rotation[8]) ? 0 : 1;
+            updatePhoneAngles();
+        }
+        calibratePointer();
+    }
+
+    // ----- photo & AI -----
+
+    /** Saves the current glasses-camera picture to the gallery. Returns its Uri or null. */
+    android.net.Uri takePhoto() {
+        GlassesCamera gc = glassCam;
+        android.graphics.Bitmap b = gc != null ? gc.snapshot() : null;
+        if (b == null) {
+            extraStatus = "먼저 [카메라 켜기]로 안경 카메라를 켜주세요";
+            return null;
+        }
+        android.content.ContentValues v = new android.content.ContentValues();
+        String name = "LightView_" + System.currentTimeMillis() + ".jpg";
+        v.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name);
+        v.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+        v.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/LightView");
+        android.net.Uri uri = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+        if (uri == null) {
+            extraStatus = "사진 저장 실패";
+            return null;
+        }
+        try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
+            b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, os);
+        } catch (Exception e) {
+            extraStatus = "사진 저장 실패: " + e.getClass().getSimpleName();
+            return null;
+        }
+        extraStatus = "사진 저장됨: 갤러리 > Pictures/LightView";
+        return uri;
+    }
+
+    void takePhotoToast() {
+        takePhoto();
+        android.widget.Toast.makeText(this, extraStatus, android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    /** Sends the current camera picture to the Gemini app (or any app that takes an image). */
+    void askAi() {
+        android.net.Uri uri = takePhoto();
+        if (uri == null) {
+            android.widget.Toast.makeText(this, extraStatus, android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Intent send = new Intent(Intent.ACTION_SEND)
+                .setType("image/jpeg")
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .putExtra(Intent.EXTRA_TEXT, "이 사진에 뭐가 보이는지 알려줘")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        String[] aiApps = {"com.google.android.apps.bard", "com.google.android.googlequicksearchbox"};
+        for (String pkg : aiApps) {
+            Intent t = new Intent(send).setPackage(pkg);
+            if (t.resolveActivity(getPackageManager()) != null) {
+                try {
+                    startActivity(t);
+                    extraStatus = "제미나이에 사진을 보냈어요. 폰 화면 패널에서 대답을 보세요";
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        Intent chooser = Intent.createChooser(send, "사진을 보낼 AI 앱 선택")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(chooser);
+            extraStatus = "사진을 보낼 앱을 골라주세요 (제미나이 앱이 없어요)";
+        } catch (Exception e) {
+            extraStatus = "AI 앱을 열 수 없어요: " + e.getClass().getSimpleName();
+        }
     }
 
     /** Makes the phone's current direction point at the current head gaze direction. */
@@ -510,6 +641,7 @@ public class LightService extends Service implements LightImu.Listener {
         appRelYaw = offYaw - 38f;
         appRelPitch = offPitch;
         appPanel = new VirtualScreenView(windowCtx);
+        appPanel.setWaitingText("앱 화면을 기다리는 중...");
         appPanel.setFrameSource(appFrames);
         appPanel.setShowGrid(false);
         appFrames.target = appPanel;
@@ -569,6 +701,8 @@ public class LightService extends Service implements LightImu.Listener {
         startCapture();
         openImu();
         Choreographer.getInstance().postFrameCallback(frameCallback);
+        floating = new FloatingControl(this);
+        floating.show();
         return START_NOT_STICKY;
     }
 
@@ -576,6 +710,12 @@ public class LightService extends Service implements LightImu.Listener {
     public void onDestroy() {
         instance = null;
         cursorEnabled = false;
+        if (floating != null) floating.hide();
+        if (sensorOn) {
+            ((android.hardware.SensorManager) getSystemService(Context.SENSOR_SERVICE)).unregisterListener(this);
+            sensorOn = false;
+        }
+        phonePointerOn = false;
         if (imu != null) imu.close();
         if (captureHandler != null) captureHandler.removeCallbacksAndMessages(null);
         if (captureDisplay != null) captureDisplay.release();

@@ -75,7 +75,7 @@ static void cleanup(JNIEnv *env) {
 
 JNIEXPORT jstring JNICALL
 Java_com_lightview_app_GlassesCamera_nativeStart(JNIEnv *env, jobject thiz, jint fd) {
-    char msg[1024];
+    char msg[1600];
     char formats[600] = "";
     cleanup(env);
 
@@ -116,10 +116,13 @@ Java_com_lightview_app_GlassesCamera_nativeStart(JNIEnv *env, jobject thiz, jint
     g_onFrame = (*env)->GetMethodID(env, cls, "onFrame", "([BIII)V");
 
     // Try from best to lightest until the USB link accepts the stream
-    struct { int code, w, h, fps; } tries[] = {
-            {1, 1280, 720, 30}, {1, 960, 540, 30}, {1, 640, 480, 30}, {1, 640, 360, 30},
-            {1, 640, 360, 15}, {2, 640, 480, 30}, {2, 320, 240, 30}, {2, 320, 180, 30}};
-    char attempts[400] = "";
+    // cap = max bytes per USB packet we ask for (0 = what the camera wants). On this phone
+    // packets of 1024 bytes fail, so MJPEG is tried with 512-byte packets (about 4 MB/s).
+    struct { int code, w, h, fps, cap; } tries[] = {
+            {1, 1280, 720, 30, 0}, {1, 1280, 720, 30, 512}, {1, 960, 540, 30, 512},
+            {1, 848, 480, 30, 512}, {1, 640, 480, 30, 512}, {1, 640, 360, 30, 512},
+            {2, 640, 480, 30, 0}, {2, 320, 240, 30, 0}, {2, 320, 180, 30, 0}};
+    char attempts[700] = "";
     int ok = 0, i;
     int bestCode = 0, bestW = 0, bestH = 0, bestFps = 0;
     for (i = 0; i < (int) (sizeof tries / sizeof tries[0]); i++) {
@@ -127,12 +130,14 @@ Java_com_lightview_app_GlassesCamera_nativeStart(JNIEnv *env, jobject thiz, jint
         enum uvc_frame_format ff = tries[i].code == 1 ? UVC_FRAME_FORMAT_MJPEG : UVC_FRAME_FORMAT_YUYV;
         r = uvc_get_stream_ctrl_format_size(g_devh, &ctrl, ff, tries[i].w, tries[i].h, tries[i].fps);
         if (r < 0) continue; // size not offered
+        if (tries[i].cap > 0 && ctrl.dwMaxPayloadTransferSize > (uint32_t) tries[i].cap)
+            ctrl.dwMaxPayloadTransferSize = tries[i].cap;
         g_format_code = tries[i].code;
         r = uvc_start_streaming(g_devh, &ctrl, frame_cb, NULL, 0);
         size_t len = strlen(attempts);
-        snprintf(attempts + len, sizeof attempts - len, "%s%dx%d@%d:%s(%d) ",
-                 tries[i].code == 1 ? "MJPEG " : "YUYV ", tries[i].w, tries[i].h, tries[i].fps,
-                 r < 0 ? uvc_strerror(r) : "OK", r);
+        snprintf(attempts + len, sizeof attempts - len, "%s%dx%d%s:%s ",
+                 tries[i].code == 1 ? "MJPEG " : "YUYV ", tries[i].w, tries[i].h,
+                 tries[i].cap ? "/512" : "", r < 0 ? uvc_strerror(r) : "OK");
         if (r >= 0) {
             ok = 1;
             bestCode = tries[i].code;

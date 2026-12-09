@@ -43,6 +43,11 @@ public class VirtualScreenView extends View {
     private volatile String info = "";
     private volatile boolean showGrid = true;
     private FrameSource source;
+    private String waitingText = "폰 화면을 기다리는 중...";
+
+    public void setWaitingText(String t) {
+        waitingText = t;
+    }
 
     public VirtualScreenView(Context context) {
         super(context);
@@ -128,7 +133,7 @@ public class VirtualScreenView extends View {
             textPaint.setTextSize(ph * 0.12f);
             canvas.drawText("가상 화면", ox, oy - ph * 0.05f, textPaint);
             textPaint.setTextSize(ph * 0.06f);
-            canvas.drawText(source != null ? "폰 화면을 기다리는 중..." : "고개를 돌려도 이 자리에 있어야 성공",
+            canvas.drawText(source != null ? waitingText : "고개를 돌려도 이 자리에 있어야 성공",
                     ox, oy + ph * 0.12f, textPaint);
         }
         canvas.restore();

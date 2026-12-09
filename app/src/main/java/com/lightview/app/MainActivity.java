@@ -171,6 +171,8 @@ public class MainActivity extends Activity implements SensorEventListener {
                 btn("패널 닫기", v -> withService(LightService::closeSelected))));
         root.addView(row(btn("카메라 켜기 / 다음", v -> cameraButton()),
                 btn("카메라 끄기", v -> withService(LightService::stopCamera))));
+        root.addView(row(btn("사진 찍기", v -> withService(LightService::takePhotoToast)),
+                btn("AI에게 물어보기", v -> withService(LightService::askAi))));
         root.addView(row(btn("터치패드 / 포인터", v -> showTouchpad(true)),
                 btn("앱 분리 테스트", v -> testSeparateApp())));
 
@@ -192,12 +194,11 @@ public class MainActivity extends Activity implements SensorEventListener {
         pad.setBackgroundColor(Color.BLACK);
 
         pointerButton = btn("폰 포인터: 끔", v -> {
-            LightService.phonePointerOn = !LightService.phonePointerOn;
-            if (LightService.phonePointerOn) calibratePointer();
+            withService(sv -> sv.setPhonePointer(!LightService.phonePointerOn));
             updatePointerButton();
         });
         pad.addView(row(pointerButton,
-                btn("포인터 맞추기", v -> calibratePointer()),
+                btn("포인터 맞추기", v -> withService(LightService::calibratePointerAuto)),
                 btn("돌아가기", v -> showTouchpad(false))));
 
         TextView area = new TextView(this);
@@ -254,11 +255,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         LightService.cursorEnabled = show;
         if (show) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            Sensor rv = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
-            if (rv != null) sensorManager.registerListener(this, rv, SensorManager.SENSOR_DELAY_GAME);
         } else {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            sensorManager.unregisterListener(this);
         }
         updatePointerButton();
     }

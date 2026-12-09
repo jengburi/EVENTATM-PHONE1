@@ -62,6 +62,13 @@ public class GlassesCamera {
 
     public View view() { return view; }
 
+    /** A copy of the latest picture, or null. */
+    public Bitmap snapshot() {
+        synchronized (lock) {
+            return shown == null ? null : shown.copy(Bitmap.Config.ARGB_8888, false);
+        }
+    }
+
     public long frameCount() { return frames; }
 
     public int width() { return frameW; }
