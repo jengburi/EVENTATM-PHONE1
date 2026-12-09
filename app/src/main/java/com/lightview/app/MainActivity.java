@@ -1,6 +1,7 @@
 package com.lightview.app;
 
 import android.app.Activity;
+import android.app.ActivityOptions;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -8,6 +9,10 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.hardware.display.DisplayManager;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
@@ -21,8 +26,13 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -30,10 +40,10 @@ import android.widget.TextView;
 import java.util.Locale;
 
 /**
- * Control screen on the phone. [시작] walks through the permissions, then starts LightService,
- * which shows the phone screen in a world-locked panel on the glasses.
+ * Control screen on the phone. [시작] walks through the permissions and starts LightService.
+ * Also: web panels, the touchpad / phone laser pointer, and the separate-app test.
  */
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements SensorEventListener {
 
     private static final String ACTION_USB_PERMISSION = "com.lightview.app.USB_PERMISSION";
     private static final int REQ_CAMERA = 1;
@@ -41,11 +51,17 @@ public class MainActivity extends Activity {
     private static final int REQ_PROJECTION = 3;
 
     private UsbManager usbManager;
+    private SensorManager sensorManager;
     private TextView statusView;
+    private EditText urlBox;
+    private View controls;
+    private View touchpad;
+    private Button pointerButton;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private String stepMessage = "안경을 꽂고 [시작]을 누르세요";
     private boolean waitingForOverlay;
     private boolean notifyAsked;
+    private final float[] rotation = new float[9];
 
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
         @Override
@@ -72,67 +88,15 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
+        sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(16, 20, 28));
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
-        root.setPadding(pad, pad, pad, pad);
-
-        TextView title = new TextView(this);
-        title.setText("LightView");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(24);
-        root.addView(title);
-
-        LinearLayout row1 = row();
-        addButton(row1, "시작", v -> proceed());
-        addButton(row1, "중지", v -> stopService(new Intent(this, LightService.class)));
-        root.addView(row1);
-
-        LinearLayout row2 = row();
-        addButton(row2, "가운데로", v -> {
-            LightService s = LightService.instance;
-            if (s != null) s.requestRecenter();
-        });
-        addButton(row2, "보정", v -> {
-            LightService s = LightService.instance;
-            if (s != null) s.requestRecalibrate();
-        });
-        root.addView(row2);
-
-        LinearLayout rowMode = row();
-        addButton(rowMode, "고정", v -> LightService.mode = LightService.MODE_FIXED);
-        addButton(rowMode, "따라오기", v -> LightService.mode = LightService.MODE_FOLLOW);
-        addButton(rowMode, "부드럽게", v -> LightService.mode = LightService.MODE_SMOOTH);
-        root.addView(rowMode);
-
-        LinearLayout rowPredict = row();
-        addButton(rowPredict, "지연보정 -", v -> LightService.predictMs = Math.max(0, LightService.predictMs - 10));
-        addButton(rowPredict, "지연보정 +", v -> LightService.predictMs = Math.min(120, LightService.predictMs + 10));
-        root.addView(rowPredict);
-
-        LinearLayout row3 = row();
-        addButton(row3, "작게", v -> VirtualScreenView.sizeScale = Math.max(0.4f, VirtualScreenView.sizeScale - 0.1f));
-        addButton(row3, "크게", v -> VirtualScreenView.sizeScale = Math.min(2.5f, VirtualScreenView.sizeScale + 0.1f));
-        root.addView(row3);
-
-        statusView = new TextView(this);
-        statusView.setTextColor(Color.rgb(170, 255, 170));
-        statusView.setTypeface(android.graphics.Typeface.MONOSPACE);
-        statusView.setTextSize(13);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(statusView);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
-
-        TextView help = new TextView(this);
-        help.setTextColor(Color.rgb(200, 200, 200));
-        help.setTextSize(13);
-        help.setText("사용법: [시작] → 권한 허용 → 화면 녹화는 '전체 화면' 선택 → "
-                + "고개를 2~3초 가만히. 그다음 유튜브 등 아무 앱이나 여세요. "
-                + "폰 화면이 안경 속 공중 패널에 나와요.");
-        root.addView(help);
-        setContentView(root);
+        FrameLayout rootFrame = new FrameLayout(this);
+        controls = buildControls();
+        rootFrame.addView(controls, new FrameLayout.LayoutParams(-1, -1));
+        touchpad = buildTouchpad();
+        touchpad.setVisibility(View.GONE);
+        rootFrame.addView(touchpad, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(rootFrame);
 
         IntentFilter f = new IntentFilter(ACTION_USB_PERMISSION);
         if (Build.VERSION.SDK_INT >= 33) {
@@ -142,10 +106,248 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ===== UI =====
+
+    private View buildControls() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.rgb(16, 20, 28));
+        int pad = (int) (12 * getResources().getDisplayMetrics().density);
+        root.setPadding(pad, pad, pad, pad);
+
+        TextView title = new TextView(this);
+        title.setText("LightView");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(22);
+        root.addView(title);
+
+        root.addView(row(btn("시작", v -> proceed()),
+                btn("중지", v -> stopService(new Intent(this, LightService.class)))));
+        root.addView(row(btn("가운데로", v -> withService(LightService::requestRecenter)),
+                btn("보정", v -> withService(LightService::requestRecalibrate))));
+        root.addView(row(btn("고정", v -> LightService.mode = LightService.MODE_FIXED),
+                btn("따라오기", v -> LightService.mode = LightService.MODE_FOLLOW),
+                btn("부드럽게", v -> LightService.mode = LightService.MODE_SMOOTH)));
+        root.addView(row(btn("지연보정 -", v -> LightService.predictMs = Math.max(0, LightService.predictMs - 10)),
+                btn("지연보정 +", v -> LightService.predictMs = Math.min(120, LightService.predictMs + 10))));
+        root.addView(row(btn("작게", v -> VirtualScreenView.sizeScale = Math.max(0.4f, VirtualScreenView.sizeScale - 0.1f)),
+                btn("크게", v -> VirtualScreenView.sizeScale = Math.min(2.5f, VirtualScreenView.sizeScale + 0.1f))));
+
+        TextView webTitle = new TextView(this);
+        webTitle.setText("웹 패널 (바라보는 곳에 생겨요)");
+        webTitle.setTextColor(Color.rgb(150, 200, 255));
+        webTitle.setPadding(0, pad / 2, 0, 0);
+        root.addView(webTitle);
+        urlBox = new EditText(this);
+        urlBox.setHint("주소나 검색어 (예: m.youtube.com)");
+        urlBox.setTextColor(Color.WHITE);
+        urlBox.setHintTextColor(Color.GRAY);
+        urlBox.setSingleLine(true);
+        root.addView(urlBox);
+        root.addView(row(btn("패널 추가", v -> withService(s -> s.addWebPanel(url()))),
+                btn("주소 열기", v -> withService(s -> s.openInSelected(url())))));
+        root.addView(row(btn("뒤로", v -> withService(LightService::goBackSelected)),
+                btn("패널 닫기", v -> withService(LightService::closeSelected))));
+        root.addView(row(btn("터치패드 / 포인터", v -> showTouchpad(true)),
+                btn("앱 분리 테스트", v -> testSeparateApp())));
+
+        statusView = new TextView(this);
+        statusView.setTextColor(Color.rgb(170, 255, 170));
+        statusView.setTypeface(android.graphics.Typeface.MONOSPACE);
+        statusView.setTextSize(12);
+        root.addView(statusView);
+
+        ScrollView outer = new ScrollView(this);
+        outer.setFillViewport(true);
+        outer.addView(root);
+        return outer;
+    }
+
+    private View buildTouchpad() {
+        LinearLayout pad = new LinearLayout(this);
+        pad.setOrientation(LinearLayout.VERTICAL);
+        pad.setBackgroundColor(Color.BLACK);
+
+        pointerButton = btn("폰 포인터: 끔", v -> {
+            LightService.phonePointerOn = !LightService.phonePointerOn;
+            if (LightService.phonePointerOn) withService(LightService::calibratePointer);
+            updatePointerButton();
+        });
+        pad.addView(row(pointerButton,
+                btn("포인터 맞추기", v -> withService(LightService::calibratePointer)),
+                btn("돌아가기", v -> showTouchpad(false))));
+
+        TextView area = new TextView(this);
+        area.setText("터치패드\n\n탭 = 클릭\n끌기 = 스크롤\n\n폰 포인터를 켜면 폰을 레이저 포인터처럼 겨눠요.\n"
+                + "커서가 어긋나면 정면을 보고 폰도 정면으로 겨눈 채 [포인터 맞추기].\n"
+                + "끄면 고개로 바라보는 곳이 커서예요.");
+        area.setTextColor(Color.rgb(90, 90, 90));
+        area.setGravity(Gravity.CENTER);
+        area.setTextSize(15);
+        area.setOnTouchListener(new View.OnTouchListener() {
+            float downX, downY, lastX, lastY;
+            boolean dragging;
+            final int slop = ViewConfiguration.get(MainActivity.this).getScaledTouchSlop();
+
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                LightService s = LightService.instance;
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = lastX = e.getX();
+                        downY = lastY = e.getY();
+                        dragging = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        if (!dragging && Math.hypot(e.getX() - downX, e.getY() - downY) > slop) {
+                            dragging = true;
+                            if (s != null) s.dragStart();
+                        }
+                        if (dragging && s != null) s.dragMove(e.getX() - lastX, e.getY() - lastY);
+                        lastX = e.getX();
+                        lastY = e.getY();
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (s != null) {
+                            if (dragging) s.dragEnd();
+                            else s.tap();
+                        }
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        if (dragging && s != null) s.dragEnd();
+                        return true;
+                }
+                return false;
+            }
+        });
+        pad.addView(area, new LinearLayout.LayoutParams(-1, 0, 1f));
+        return pad;
+    }
+
+    private void showTouchpad(boolean show) {
+        touchpad.setVisibility(show ? View.VISIBLE : View.GONE);
+        controls.setVisibility(show ? View.GONE : View.VISIBLE);
+        LightService.cursorEnabled = show;
+        if (show) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            Sensor rv = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+            if (rv != null) sensorManager.registerListener(this, rv, SensorManager.SENSOR_DELAY_GAME);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            sensorManager.unregisterListener(this);
+        }
+        updatePointerButton();
+    }
+
+    private void updatePointerButton() {
+        pointerButton.setText(LightService.phonePointerOn ? "폰 포인터: 켬" : "폰 포인터: 끔");
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (touchpad.getVisibility() == View.VISIBLE) showTouchpad(false);
+        else super.onBackPressed();
+    }
+
+    private String url() {
+        return urlBox.getText().toString();
+    }
+
+    private interface ServiceAction {
+        void run(LightService s);
+    }
+
+    private void withService(ServiceAction a) {
+        LightService s = LightService.instance;
+        if (s == null) {
+            stepMessage = "먼저 [시작]을 눌러주세요";
+            return;
+        }
+        a.run(s);
+    }
+
+    private LinearLayout row(View... views) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER);
+        for (View v : views) r.addView(v, new LinearLayout.LayoutParams(0, -2, 1f));
+        return r;
+    }
+
+    private Button btn(String label, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    // ===== phone laser pointer =====
+
+    @Override
+    public void onSensorChanged(SensorEvent event) {
+        SensorManager.getRotationMatrixFromVector(rotation, event.values);
+        // Direction the top edge of the phone points at, in world coordinates (z = up)
+        float dx = rotation[1], dy = rotation[4], dz = rotation[7];
+        float yaw = (float) Math.toDegrees(Math.atan2(-dx, dy));          // left = +
+        float pitch = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, dz)))); // up = +
+        LightService s = LightService.instance;
+        if (s != null) s.setPhoneOrientation(yaw, pitch);
+    }
+
+    @Override
+    public void onAccuracyChanged(Sensor sensor, int accuracy) {
+    }
+
+    // ===== separate app test =====
+
+    private void testSeparateApp() {
+        LightService s = LightService.instance;
+        if (s == null) {
+            stepMessage = "먼저 [시작]을 눌러주세요";
+            return;
+        }
+        int id = s.createAppDisplay();
+        if (id < 0) {
+            stepMessage = "앱 분리 테스트: 별도 화면을 못 만들었어요 (폰이 막고 있음)";
+            return;
+        }
+        String[] candidates = {"com.google.android.youtube", "com.android.chrome", "com.sec.android.app.sbrowser"};
+        Intent launch = null;
+        String used = null;
+        for (String pkg : candidates) {
+            launch = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+                used = pkg;
+                break;
+            }
+        }
+        if (launch == null) {
+            stepMessage = "앱 분리 테스트: 유튜브/크롬을 못 찾았어요";
+            return;
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+        try {
+            ActivityOptions opts = ActivityOptions.makeBasic().setLaunchDisplayId(id);
+            startActivity(launch, opts.toBundle());
+            stepMessage = "앱 분리 테스트: " + used + " 실행 요청함. 오른쪽(약 40도)을 보세요. "
+                    + "거기 화면이 나오면 성공, 폰에 뜨면 폰이 막은 거예요";
+        } catch (SecurityException e) {
+            stepMessage = "앱 분리 테스트: 폰이 막았어요 (SecurityException)";
+        } catch (Exception e) {
+            stepMessage = "앱 분리 테스트 실패: " + e.getClass().getSimpleName();
+        }
+        s.setExtraStatus(stepMessage);
+    }
+
+    // ===== lifecycle & permissions =====
+
     @Override
     protected void onResume() {
         super.onResume();
         handler.post(refresher);
+        if (touchpad.getVisibility() == View.VISIBLE) showTouchpad(true);
         if (waitingForOverlay) {
             waitingForOverlay = false;
             if (Settings.canDrawOverlays(this)) proceed();
@@ -156,28 +358,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         handler.removeCallbacks(refresher);
+        sensorManager.unregisterListener(this);
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
         unregisterReceiver(usbReceiver);
+        LightService.cursorEnabled = false;
         super.onDestroy();
-    }
-
-    private LinearLayout row() {
-        LinearLayout r = new LinearLayout(this);
-        r.setOrientation(LinearLayout.HORIZONTAL);
-        r.setGravity(Gravity.CENTER);
-        return r;
-    }
-
-    private void addButton(LinearLayout parent, String label, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setAllCaps(false);
-        b.setOnClickListener(l);
-        parent.addView(b, new LinearLayout.LayoutParams(0, -2, 1f));
     }
 
     private UsbDevice findOv580() {
@@ -244,7 +433,7 @@ public class MainActivity extends Activity {
             stepMessage = "카메라 권한이 없으면 안경 센서에 접근할 수 없어요";
             return;
         }
-        proceed(); // notification permission is optional: continue either way
+        proceed();
     }
 
     @Override
@@ -259,7 +448,7 @@ public class MainActivity extends Activity {
                 .putExtra(LightService.EXTRA_RESULT_CODE, resultCode)
                 .putExtra(LightService.EXTRA_DATA, data);
         startForegroundService(svc);
-        stepMessage = "실행 중. 이제 유튜브 등 아무 앱이나 열어보세요";
+        stepMessage = "실행 중. 유튜브 등 아무 앱이나 열어보세요";
     }
 
     private void refreshStatus() {
@@ -272,17 +461,11 @@ public class MainActivity extends Activity {
         }
         sb.append(String.format(Locale.US, "모드: %s   지연보정 %dms   패널 크기 x%.1f\n\n",
                 LightService.MODE_NAMES[LightService.mode], LightService.predictMs, VirtualScreenView.sizeScale));
-
         DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         sb.append("디스플레이:\n");
         for (Display d : dm.getDisplays()) {
             sb.append(String.format(Locale.US, " #%d %s %dx%d\n", d.getDisplayId(), d.getName(),
                     d.getMode().getPhysicalWidth(), d.getMode().getPhysicalHeight()));
-        }
-        sb.append("USB:\n");
-        for (UsbDevice d : usbManager.getDeviceList().values()) {
-            String tag = LightImu.isOv580(d) ? " 센서" : "";
-            sb.append(String.format(Locale.US, " %04x:%04x%s\n", d.getVendorId(), d.getProductId(), tag));
         }
         statusView.setText(sb.toString());
     }

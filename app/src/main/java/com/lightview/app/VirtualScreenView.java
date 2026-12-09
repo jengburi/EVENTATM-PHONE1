@@ -46,7 +46,7 @@ public class VirtualScreenView extends View {
 
     public VirtualScreenView(Context context) {
         super(context);
-        setBackgroundColor(Color.BLACK);
+        // Transparent: several panels are stacked on one black stage
         gridPaint.setColor(Color.argb(110, 80, 200, 255));
         gridPaint.setStrokeWidth(2f);
         panelPaint.setColor(Color.argb(255, 25, 45, 80));
