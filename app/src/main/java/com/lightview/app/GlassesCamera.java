@@ -157,39 +157,42 @@ public class GlassesCamera {
     }
 
     /**
-     * Grey cameras: 1 byte per pixel is a plain grey image. 2 bytes per pixel is shown as two
-     * grey images side by side (even bytes | odd bytes), which is how a stereo pair is often packed.
+     * Grey stereo cameras (per ar-drivers-rs): each frame is 640 bytes wide and its rows alternate
+     * left camera / right camera (row 0 = left, row 1 = right, ...); the last row pair holds a
+     * timestamp. Shown as left | right side by side. A plain 1-byte-per-pixel frame is shown as is.
      */
     private Bitmap grey(byte[] data, int w, int h, Bitmap target) {
-        int n = w * h;
-        if (n <= 0) return null;
-        int outW, outH = h;
-        boolean pair;
-        if (data.length >= 2 * n) {
-            pair = true;
+        if (w <= 0) return null;
+        int totalRows = data.length / w;
+        boolean pair = totalRows >= 2 * Math.max(1, h - 1);
+        int outW, outH;
+        if (pair) {
+            outH = totalRows / 2;
+            if (w == 640 && outH > 480) outH = 480; // drop the timestamp row
             outW = 2 * w;
-        } else if (data.length >= n) {
-            pair = false;
-            outW = w;
         } else {
-            return null;
+            outH = Math.min(h, totalRows);
+            outW = w;
         }
+        if (outH <= 0) return null;
         if (target == null || target.getWidth() != outW || target.getHeight() != outH) {
             target = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
         }
         if (argb == null || argb.length != outW * outH) argb = new int[outW * outH];
-        if (!pair) {
-            for (int i = 0; i < n; i++) {
-                int g = data[i] & 0xff;
-                argb[i] = 0xff000000 | (g << 16) | (g << 8) | g;
-            }
-        } else {
-            for (int y = 0; y < h; y++) {
-                int src = y * w * 2, row = y * outW;
+        for (int y = 0; y < outH; y++) {
+            int row = y * outW;
+            if (pair) {
+                int l = (2 * y) * w, r = (2 * y + 1) * w;
                 for (int x = 0; x < w; x++) {
-                    int a = data[src + 2 * x] & 0xff, b = data[src + 2 * x + 1] & 0xff;
+                    int a = data[l + x] & 0xff, b = data[r + x] & 0xff;
                     argb[row + x] = 0xff000000 | (a << 16) | (a << 8) | a;
                     argb[row + w + x] = 0xff000000 | (b << 16) | (b << 8) | b;
+                }
+            } else {
+                int src = y * w;
+                for (int x = 0; x < w; x++) {
+                    int a = data[src + x] & 0xff;
+                    argb[row + x] = 0xff000000 | (a << 16) | (a << 8) | a;
                 }
             }
         }
