@@ -26,7 +26,6 @@ import java.util.Locale;
 public class MainActivity extends Activity implements LightImu.Listener {
 
     private static final String ACTION_USB_PERMISSION = "com.lightview.app.USB_PERMISSION";
-    private static final long CALIBRATION_US = 2_000_000; // keep head still for 2 s
 
     private UsbManager usbManager;
     private LightImu imu;
@@ -35,9 +34,6 @@ public class MainActivity extends Activity implements LightImu.Listener {
     // Orientation state (degrees), only touched on the IMU thread except reset flags
     private float yaw, pitch, roll;
     private final OrientationFilter filter = new OrientationFilter();
-    private double sumX, sumY, sumZ;
-    private int biasCount;
-    private long calibStartUs = -1;
     private long lastTsUs = -1;
     private volatile boolean recenterRequested;
     private volatile boolean recalibrateRequested;
@@ -244,7 +240,7 @@ public class MainActivity extends Activity implements LightImu.Listener {
             return;
         }
         recalibrateRequested = true;
-        setStatus("연결됨. 2초 동안 고개를 가만히 두세요");
+        setStatus("연결됨. 고개를 가만히 두세요 (자동 보정)");
         imu.start();
     }
 
@@ -276,9 +272,7 @@ public class MainActivity extends Activity implements LightImu.Listener {
 
         if (recalibrateRequested) {
             recalibrateRequested = false;
-            calibStartUs = tsUs;
-            sumX = sumY = sumZ = 0;
-            biasCount = 0;
+            filter.startCalibration();
             status = "보정 중... 고개를 가만히 두세요";
         }
 
@@ -287,26 +281,18 @@ public class MainActivity extends Activity implements LightImu.Listener {
         lastTsUs = tsUs;
         if (dt <= 0f || dt > 0.1f) dt = 0f; // skip bad/huge gaps
 
-        if (calibStartUs >= 0) {
-            sumX += gx; sumY += gy; sumZ += gz;
-            biasCount++;
-            if (tsUs - calibStartUs >= CALIBRATION_US && biasCount > 0) {
-                filter.setBias((float) (sumX / biasCount), (float) (sumY / biasCount),
-                        (float) (sumZ / biasCount));
-                filter.reset();
-                calibStartUs = -1;
-                status = "보정 완료. 고개를 돌려보세요";
-            }
-        } else {
-            if (recenterRequested) {
-                recenterRequested = false;
-                filter.recenter();
-            }
-            filter.update(gx, gy, gz, ax, ay, az, dt);
-            yaw = filter.yaw;
-            pitch = filter.pitch;
-            roll = filter.roll;
+        if (recenterRequested) {
+            recenterRequested = false;
+            filter.recenter();
         }
+        filter.update(gx, gy, gz, ax, ay, az, dt);
+        if (filter.consumeJustCalibrated()) {
+            filter.recenter();
+            status = "보정 완료. 고개를 돌려보세요";
+        }
+        yaw = filter.yaw;
+        pitch = filter.pitch;
+        roll = filter.roll;
 
         screen.setPose(flipYaw ? -yaw : yaw, flipPitch ? -pitch : pitch, rollEnabled ? roll : 0f);
         updateInfo(false);

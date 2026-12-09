@@ -16,10 +16,16 @@ public class OrientationFilter {
 
     private static final float KP = 2.0f;        // accel correction strength (pitch/roll)
     private static final float KI = 0.02f;       // integral correction (pitch/roll bias)
-    private static final float STILL_RATE_DEG = 1.5f;   // below this, head counts as still
-    private static final float STILL_ACC_TOL = 0.03f;   // |acc| within 1 g +- this
-    private static final int STILL_SAMPLES = 400;       // ~0.4 s at ~1 kHz
-    private static final float BIAS_ALPHA = 0.0004f;    // ~2.5 s time constant at 1 kHz
+    // Stillness is judged from the raw gyro itself (short-term vs longer-term average),
+    // so a wrong bias can never stop the bias from being re-learned.
+    private static final float FAST_MEAN = 0.02f;       // ~50 ms average
+    private static final float SLOW_MEAN = 0.002f;      // ~0.5 s average
+    private static final float STILL_DIFF_DEG = 0.5f;   // |fast - slow| below this = still
+    private static final float STILL_ACC_TOL = 0.04f;   // |acc| within 1 g +- this
+    private static final int STILL_SAMPLES = 300;       // ~0.3 s at ~1 kHz
+    private static final float BIAS_ALPHA_FAST = 0.004f;  // calibrating: ~0.25 s
+    private static final float BIAS_ALPHA_SLOW = 0.0004f; // normal: ~2.5 s
+    private static final int CALIBRATED_SAMPLES = 800;    // still & converged this long = done
 
     // Orientation: rotates glasses-frame vectors into the world frame
     private float qw = 1, qx = 0, qy = 0, qz = 0;
@@ -29,6 +35,11 @@ public class OrientationFilter {
     private float ix, iy, iz;
     private int stillCount;
     private boolean initialized;
+    private float fmx, fmy, fmz, smx, smy, smz; // fast / slow raw gyro means
+    private boolean meansReady;
+    private boolean calibrating = true;
+    private int convergedCount;
+    private boolean justCalibrated;
 
     // Recenter references
     private float yawRef, pitchRef;
@@ -50,6 +61,22 @@ public class OrientationFilter {
         initialized = false;
         ix = iy = iz = 0;
         stillCount = 0;
+    }
+
+    /** Re-learn the gyro bias quickly; finishes by itself once the head has been still. */
+    public void startCalibration() {
+        calibrating = true;
+        convergedCount = 0;
+        stillCount = 0;
+    }
+
+    public boolean isCalibrating() { return calibrating; }
+
+    /** True once, right after calibration finishes. */
+    public boolean consumeJustCalibrated() {
+        boolean j = justCalibrated;
+        justCalibrated = false;
+        return j;
     }
 
     /** Makes the current view direction the new "straight ahead". */
@@ -74,21 +101,39 @@ public class OrientationFilter {
         }
         if (dt <= 0f) return;
 
-        float wx = gxDeg - bx, wy = gyDeg - by, wz = gzDeg - bz;
-        rateDeg = (float) Math.sqrt(wx * wx + wy * wy + wz * wz);
-
-        // Re-learn gyro bias while the head is still
-        boolean accStill = Math.abs(an - 1f) < STILL_ACC_TOL;
-        if (rateDeg < STILL_RATE_DEG && accStill) {
+        // Raw gyro averages for stillness detection
+        if (!meansReady) {
+            fmx = smx = gxDeg; fmy = smy = gyDeg; fmz = smz = gzDeg;
+            meansReady = true;
+        }
+        fmx += FAST_MEAN * (gxDeg - fmx); fmy += FAST_MEAN * (gyDeg - fmy); fmz += FAST_MEAN * (gzDeg - fmz);
+        smx += SLOW_MEAN * (gxDeg - smx); smy += SLOW_MEAN * (gyDeg - smy); smz += SLOW_MEAN * (gzDeg - smz);
+        float dx = fmx - smx, dy = fmy - smy, dz = fmz - smz;
+        float diff = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        boolean still = diff < STILL_DIFF_DEG && Math.abs(an - 1f) < STILL_ACC_TOL;
+        if (still) {
             if (stillCount < STILL_SAMPLES) stillCount++;
         } else {
             stillCount = 0;
         }
         if (stillCount >= STILL_SAMPLES) {
-            bx += BIAS_ALPHA * (gxDeg - bx);
-            by += BIAS_ALPHA * (gyDeg - by);
-            bz += BIAS_ALPHA * (gzDeg - bz);
+            float a = calibrating ? BIAS_ALPHA_FAST : BIAS_ALPHA_SLOW;
+            bx += a * (smx - bx);
+            by += a * (smy - by);
+            bz += a * (smz - bz);
+            if (calibrating) {
+                float ex0 = smx - bx, ey0 = smy - by, ez0 = smz - bz;
+                if (Math.sqrt(ex0 * ex0 + ey0 * ey0 + ez0 * ez0) < 0.2) convergedCount++;
+                else convergedCount = 0;
+                if (convergedCount >= CALIBRATED_SAMPLES) {
+                    calibrating = false;
+                    justCalibrated = true;
+                }
+            }
         }
+
+        float wx = gxDeg - bx, wy = gyDeg - by, wz = gzDeg - bz;
+        rateDeg = (float) Math.sqrt(wx * wx + wy * wy + wz * wz);
 
         // rad/s
         wx *= DEG; wy *= DEG; wz *= DEG;
