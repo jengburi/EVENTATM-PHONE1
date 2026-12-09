@@ -332,6 +332,10 @@ public class LightService extends Service implements LightImu.Listener, android.
             stopCamera();
             return;
         }
+        if (selected == greyPanel) {
+            stopGreyCamera();
+            return;
+        }
         stage.removeView(selected.view);
         if (selected.web) selected.webView().destroy();
         webPanels.remove(selected);
@@ -427,6 +431,55 @@ public class LightService extends Service implements LightImu.Listener, android.
     private int camIndex = -1;
     private GlassesCamera glassCam;
     private static final int CAM_PANEL_W = 900;
+
+    // ----- grey tracking cameras (inside the OV580 chip, next to the motion sensor) -----
+
+    private GlassesCamera greyCam;
+    private WebPanel greyPanel;
+
+    boolean isGreyCameraOn() {
+        return greyCam != null;
+    }
+
+    String startGreyCamera() {
+        if (stage == null) return "먼저 [시작]을 눌러주세요";
+        UsbManager um = (UsbManager) getSystemService(Context.USB_SERVICE);
+        UsbDevice ov = null;
+        for (UsbDevice d : um.getDeviceList().values()) {
+            if (LightImu.isOv580(d)) ov = d;
+        }
+        if (ov == null) return "흑백 카메라 칩(05a9:0680)이 안 보여요";
+        if (!um.hasPermission(ov)) return "안경 센서 USB 권한이 없어요";
+        stopGreyCamera();
+        greyCam = new GlassesCamera(windowCtx, 1);
+        String r = greyCam.start(um, ov);
+        if (r == null || !r.startsWith("OK")) {
+            greyCam = null;
+            return "흑백 카메라 실패: " + r;
+        }
+        greyPanel = new WebPanel();
+        greyPanel.view = greyCam.view();
+        greyPanel.web = false;
+        greyPanel.relYaw = offYaw;
+        greyPanel.relPitch = offPitch - 20f; // a bit below the gaze
+        stage.addView(greyPanel.view, stage.indexOfChild(cursorView),
+                new FrameLayout.LayoutParams(CAM_PANEL_W, CAM_PANEL_W * 3 / 8));
+        webPanels.add(greyPanel);
+        return "흑백 카메라 켜짐 (아래쪽을 보세요): " + r;
+    }
+
+    void stopGreyCamera() {
+        if (greyCam != null) {
+            greyCam.stop();
+            greyCam = null;
+        }
+        if (greyPanel != null) {
+            if (stage != null) stage.removeView(greyPanel.view);
+            webPanels.remove(greyPanel);
+            if (selected == greyPanel) selected = webPanels.isEmpty() ? null : webPanels.get(webPanels.size() - 1);
+            greyPanel = null;
+        }
+    }
 
     boolean isGlassesCameraOn() {
         return glassCam != null;
@@ -729,6 +782,7 @@ public class LightService extends Service implements LightImu.Listener, android.
         if (projection != null) projection.stop();
         if (captureThread != null) captureThread.quitSafely();
         stopCamera();
+        stopGreyCamera();
         for (WebPanel p : webPanels) if (p.web) p.webView().destroy();
         webPanels.clear();
         if (stage != null && overlayWm != null) {
@@ -858,6 +912,16 @@ public class LightService extends Service implements LightImu.Listener, android.
             if (lp != null && lp.height != wantH) {
                 lp.height = wantH;
                 camPanel.view.setLayoutParams(lp);
+            }
+        }
+
+        GlassesCamera gy = greyCam;
+        if (gy != null && greyPanel != null && gy.width() > 0) {
+            int wantH = Math.round((float) CAM_PANEL_W * gy.height() / gy.width());
+            android.view.ViewGroup.LayoutParams lp2 = greyPanel.view.getLayoutParams();
+            if (lp2 != null && lp2.height != wantH) {
+                lp2.height = wantH;
+                greyPanel.view.setLayoutParams(lp2);
             }
         }
 
@@ -1034,7 +1098,9 @@ public class LightService extends Service implements LightImu.Listener, android.
                 MODE_NAMES[mode], predictMs, capW, capH, filter.yaw, filter.pitch)
                 + (extra.isEmpty() ? "" : "\n" + extra)
                 + (glassCam != null ? String.format(Locale.US, "\n안경 카메라 %dx%d 프레임 %d",
-                glassCam.width(), glassCam.height(), glassCam.frameCount()) : "");
+                glassCam.width(), glassCam.height(), glassCam.frameCount()) : "")
+                + (greyCam != null ? String.format(Locale.US, "\n흑백 카메라 %dx%d 프레임 %d",
+                greyCam.width(), greyCam.height(), greyCam.frameCount()) : "");
         VirtualScreenView pp = phonePanel;
         if (pp != null) pp.setInfo(filter.isCalibrating() ? "보정 중... 고개를 가만히 두세요" : "");
     }

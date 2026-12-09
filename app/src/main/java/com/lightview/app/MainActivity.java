@@ -171,6 +171,11 @@ public class MainActivity extends Activity implements SensorEventListener {
                 btn("패널 닫기", v -> withService(LightService::closeSelected))));
         root.addView(row(btn("카메라 켜기 / 다음", v -> cameraButton()),
                 btn("카메라 끄기", v -> withService(LightService::stopCamera))));
+        root.addView(row(btn("흑백 카메라 켜기", v -> withService(sv -> {
+                    stepMessage = sv.startGreyCamera();
+                    sv.setExtraStatus(stepMessage);
+                })),
+                btn("흑백 카메라 끄기", v -> withService(LightService::stopGreyCamera))));
         root.addView(row(btn("사진 찍기", v -> withService(LightService::takePhotoToast)),
                 btn("AI에게 물어보기", v -> withService(LightService::askAi))));
         Button qualityBtn = btn("카메라 화질: " + GlassesCamera.QUALITY_NAMES[GlassesCamera.quality], null);

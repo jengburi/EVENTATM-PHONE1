@@ -28,13 +28,16 @@ public class GlassesCamera {
         return d.getVendorId() == VID;
     }
 
-    private native String nativeStart(int fd, int quality);
+    private native String nativeStart(int slot, int fd, int quality);
+
+    private native void nativeStop(int slot);
+
+    /** 0 = colour camera (0817:0909), 1 = grey tracking cameras (OV580 05a9:0680). */
+    private final int slot;
 
     /** 0 = low (clean), 1 = medium, 2 = high (may break up). */
     public static volatile int quality = 0;
     public static final String[] QUALITY_NAMES = {"낮음 (깨끗)", "중간", "높음 (깨질 수 있음)"};
-
-    private native void nativeStop();
 
     private UsbDeviceConnection connection;
     private final View view;
@@ -46,6 +49,11 @@ public class GlassesCamera {
     private volatile long frames;
 
     public GlassesCamera(Context ctx) {
+        this(ctx, 0);
+    }
+
+    public GlassesCamera(Context ctx, int slot) {
+        this.slot = slot;
         view = new View(ctx) {
             private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
             private final Rect dst = new Rect();
@@ -86,7 +94,7 @@ public class GlassesCamera {
         if (connection == null) return "ERR 카메라 USB 장치를 열 수 없어요";
         String r;
         try {
-            r = nativeStart(connection.getFileDescriptor(), quality);
+            r = nativeStart(slot, connection.getFileDescriptor(), quality);
         } catch (Throwable t) {
             r = "ERR " + t.getClass().getSimpleName();
         }
@@ -99,7 +107,7 @@ public class GlassesCamera {
 
     public void stop() {
         try {
-            nativeStop();
+            nativeStop(slot);
         } catch (Throwable ignored) {
         }
         if (connection != null) {
@@ -126,6 +134,8 @@ public class GlassesCamera {
                 o.inBitmap = null;
                 out = BitmapFactory.decodeByteArray(data, 0, data.length, o);
             }
+        } else if (slot == 1 || format == 3 || format == 4) {
+            out = grey(data, w, h, target);
         } else if (format == 2 && data.length >= w * h * 2) {
             if (target == null || target.getWidth() != w || target.getHeight() != h) {
                 target = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
@@ -144,6 +154,47 @@ public class GlassesCamera {
         frameH = out.getHeight();
         frames++;
         view.postInvalidateOnAnimation();
+    }
+
+    /**
+     * Grey cameras: 1 byte per pixel is a plain grey image. 2 bytes per pixel is shown as two
+     * grey images side by side (even bytes | odd bytes), which is how a stereo pair is often packed.
+     */
+    private Bitmap grey(byte[] data, int w, int h, Bitmap target) {
+        int n = w * h;
+        if (n <= 0) return null;
+        int outW, outH = h;
+        boolean pair;
+        if (data.length >= 2 * n) {
+            pair = true;
+            outW = 2 * w;
+        } else if (data.length >= n) {
+            pair = false;
+            outW = w;
+        } else {
+            return null;
+        }
+        if (target == null || target.getWidth() != outW || target.getHeight() != outH) {
+            target = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+        }
+        if (argb == null || argb.length != outW * outH) argb = new int[outW * outH];
+        if (!pair) {
+            for (int i = 0; i < n; i++) {
+                int g = data[i] & 0xff;
+                argb[i] = 0xff000000 | (g << 16) | (g << 8) | g;
+            }
+        } else {
+            for (int y = 0; y < h; y++) {
+                int src = y * w * 2, row = y * outW;
+                for (int x = 0; x < w; x++) {
+                    int a = data[src + 2 * x] & 0xff, b = data[src + 2 * x + 1] & 0xff;
+                    argb[row + x] = 0xff000000 | (a << 16) | (a << 8) | a;
+                    argb[row + w + x] = 0xff000000 | (b << 16) | (b << 8) | b;
+                }
+            }
+        }
+        target.setPixels(argb, 0, outW, 0, 0, outW, outH);
+        return target;
     }
 
     private static void yuyvToArgb(byte[] in, int[] out, int w, int h) {
