@@ -159,6 +159,11 @@ public class MainActivity extends Activity implements SensorEventListener {
                 btn("주소 열기", v -> withService(s -> s.openInSelected(url())))));
         root.addView(row(btn("뒤로", v -> withService(LightService::goBackSelected)),
                 btn("패널 닫기", v -> withService(LightService::closeSelected))));
+        root.addView(row(btn("카메라 켜기 / 다음", v -> withService(sv -> {
+                    stepMessage = sv.nextCamera();
+                    sv.setExtraStatus(stepMessage);
+                })),
+                btn("카메라 끄기", v -> withService(LightService::stopCamera))));
         root.addView(row(btn("터치패드 / 포인터", v -> showTouchpad(true)),
                 btn("앱 분리 테스트", v -> testSeparateApp())));
 
@@ -477,6 +482,24 @@ public class MainActivity extends Activity implements SensorEventListener {
         for (Display d : dm.getDisplays()) {
             sb.append(String.format(Locale.US, " #%d %s %dx%d\n", d.getDisplayId(), d.getName(),
                     d.getMode().getPhysicalWidth(), d.getMode().getPhysicalHeight()));
+        }
+        // Glasses camera USB details, to see how it can be read
+        for (UsbDevice d : usbManager.getDeviceList().values()) {
+            if (d.getVendorId() != 0x0817) continue;
+            sb.append(String.format(Locale.US, "\n안경 컬러카메라? %04x:%04x\n", d.getVendorId(), d.getProductId()));
+            String[] types = {"ctrl", "iso", "bulk", "int"};
+            for (int i = 0; i < d.getInterfaceCount(); i++) {
+                android.hardware.usb.UsbInterface it = d.getInterface(i);
+                sb.append(String.format(Locale.US, " #%d alt%d c%d/%d", it.getId(), it.getAlternateSetting(),
+                        it.getInterfaceClass(), it.getInterfaceSubclass()));
+                for (int k = 0; k < it.getEndpointCount(); k++) {
+                    android.hardware.usb.UsbEndpoint ep = it.getEndpoint(k);
+                    sb.append(String.format(Locale.US, " %s-%s%d", types[ep.getType() & 3],
+                            ep.getDirection() == android.hardware.usb.UsbConstants.USB_DIR_IN ? "in" : "out",
+                            ep.getMaxPacketSize()));
+                }
+                sb.append("\n");
+            }
         }
         statusView.setText(sb.toString());
     }

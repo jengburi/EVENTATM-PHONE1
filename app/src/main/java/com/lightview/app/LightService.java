@@ -98,8 +98,11 @@ public class LightService extends Service implements LightImu.Listener {
     private CursorView cursorView;
 
     private static class WebPanel {
-        WebView view;
+        android.view.View view;
+        boolean web = true;
         float relYaw, relPitch; // position relative to the anchor, degrees
+
+        WebView webView() { return web ? (WebView) view : null; }
     }
 
     private final List<WebPanel> webPanels = new ArrayList<>();
@@ -184,18 +187,22 @@ public class LightService extends Service implements LightImu.Listener {
     }
 
     void openInSelected(String url) {
-        if (selected != null) selected.view.loadUrl(normalizeUrl(url));
+        if (selected != null && selected.web) selected.webView().loadUrl(normalizeUrl(url));
         else addWebPanel(url);
     }
 
     void goBackSelected() {
-        if (selected != null && selected.view.canGoBack()) selected.view.goBack();
+        if (selected != null && selected.web && selected.webView().canGoBack()) selected.webView().goBack();
     }
 
     void closeSelected() {
         if (selected == null) return;
+        if (selected == camPanel) {
+            stopCamera();
+            return;
+        }
         stage.removeView(selected.view);
-        selected.view.destroy();
+        if (selected.web) selected.webView().destroy();
         webPanels.remove(selected);
         selected = webPanels.isEmpty() ? null : webPanels.get(webPanels.size() - 1);
         extraStatus = "웹 패널 " + webPanels.size() + "개";
@@ -215,6 +222,8 @@ public class LightService extends Service implements LightImu.Listener {
         WebPanel p = panelAtCursor();
         if (p == null) return;
         selected = p;
+        if (!p.web) return;
+        selected = p;
         float[] l = local(p);
         long t = SystemClock.uptimeMillis();
         send(p, t, t, MotionEvent.ACTION_DOWN, l[0], l[1]);
@@ -223,6 +232,10 @@ public class LightService extends Service implements LightImu.Listener {
 
     void dragStart() {
         dragTarget = panelAtCursor();
+        if (dragTarget != null && !dragTarget.web) {
+            selected = dragTarget;
+            dragTarget = null;
+        }
         if (dragTarget == null) return;
         selected = dragTarget;
         float[] l = local(dragTarget);
@@ -246,7 +259,17 @@ public class LightService extends Service implements LightImu.Listener {
     }
 
     private void send(WebPanel p, long down, long time, int action, float x, float y) {
-        MotionEvent e = MotionEvent.obtain(down, time, action, x, y, 0);
+        // Look like a real finger on a touchscreen; web pages ignore "unknown" input
+        MotionEvent.PointerProperties[] pp = {new MotionEvent.PointerProperties()};
+        pp[0].id = 0;
+        pp[0].toolType = MotionEvent.TOOL_TYPE_FINGER;
+        MotionEvent.PointerCoords[] pc = {new MotionEvent.PointerCoords()};
+        pc[0].x = x;
+        pc[0].y = y;
+        pc[0].pressure = 1f;
+        pc[0].size = 1f;
+        MotionEvent e = MotionEvent.obtain(down, time, action, 1, pp, pc, 0, 0, 1f, 1f, 0, 0,
+                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
         p.view.dispatchTouchEvent(e);
         e.recycle();
     }
@@ -262,6 +285,165 @@ public class LightService extends Service implements LightImu.Listener {
             if (l[0] >= 0 && l[1] >= 0 && l[0] <= p.view.getWidth() && l[1] <= p.view.getHeight()) return p;
         }
         return null;
+    }
+
+
+    // ----- glasses camera (via Android's external-camera support) -----
+
+    private android.hardware.camera2.CameraDevice camera;
+    private android.hardware.camera2.CameraCaptureSession camSession;
+    private WebPanel camPanel;
+    private int camIndex = -1;
+
+    private static String facingName(Integer f) {
+        if (f == null) return "?";
+        switch (f) {
+            case android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT: return "전면";
+            case android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK: return "후면";
+            case android.hardware.camera2.CameraCharacteristics.LENS_FACING_EXTERNAL: return "외부";
+            default: return "?";
+        }
+    }
+
+    /** Turns on the next external (USB) camera and shows it in a panel. Returns a status line. */
+    String nextCamera() {
+        if (stage == null) return "먼저 [시작]을 눌러주세요";
+        android.hardware.camera2.CameraManager cm = getSystemService(android.hardware.camera2.CameraManager.class);
+        List<String> external = new ArrayList<>();
+        StringBuilder all = new StringBuilder();
+        try {
+            for (String id : cm.getCameraIdList()) {
+                Integer f = cm.getCameraCharacteristics(id).get(android.hardware.camera2.CameraCharacteristics.LENS_FACING);
+                all.append(id).append(":").append(facingName(f)).append(" ");
+                if (f != null && f == android.hardware.camera2.CameraCharacteristics.LENS_FACING_EXTERNAL) external.add(id);
+            }
+        } catch (Exception e) {
+            return "카메라 목록을 못 읽었어요: " + e.getClass().getSimpleName();
+        }
+        if (external.isEmpty()) {
+            return "폰이 안경 카메라를 일반 카메라로 인식하지 않아요\n폰 카메라 목록: " + all;
+        }
+        stopCamera();
+        camIndex = (camIndex + 1) % external.size();
+        final String id = external.get(camIndex);
+        android.util.Size size;
+        try {
+            android.hardware.camera2.params.StreamConfigurationMap map = cm.getCameraCharacteristics(id)
+                    .get(android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            android.util.Size[] sizes = map.getOutputSizes(android.graphics.SurfaceTexture.class);
+            size = sizes[0];
+            for (android.util.Size sz : sizes) {
+                if (sz.getWidth() <= 1280 && (size.getWidth() > 1280 || sz.getWidth() * sz.getHeight() > size.getWidth() * size.getHeight())) {
+                    size = sz;
+                }
+            }
+        } catch (Exception e) {
+            return "카메라 " + id + " 정보를 못 읽었어요";
+        }
+        final android.util.Size camSize = size;
+        android.view.TextureView tv = new android.view.TextureView(windowCtx);
+        camPanel = new WebPanel();
+        camPanel.view = tv;
+        camPanel.web = false;
+        camPanel.relYaw = offYaw;
+        camPanel.relPitch = offPitch;
+        int pw = 900, ph = Math.round(900f * camSize.getHeight() / camSize.getWidth());
+        stage.addView(tv, stage.indexOfChild(cursorView), new FrameLayout.LayoutParams(pw, ph));
+        webPanels.add(camPanel);
+        selected = camPanel;
+        tv.setSurfaceTextureListener(new android.view.TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture st, int w, int h) {
+                st.setDefaultBufferSize(camSize.getWidth(), camSize.getHeight());
+                openCamera(cm, id, new android.view.Surface(st));
+            }
+
+            @Override
+            public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture st, int w, int h) {
+            }
+
+            @Override
+            public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture st) {
+                return true;
+            }
+
+            @Override
+            public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture st) {
+            }
+        });
+        return "카메라 " + id + " (" + (camIndex + 1) + "/" + external.size() + ") "
+                + camSize.getWidth() + "x" + camSize.getHeight() + " 켜는 중\n폰 카메라 목록: " + all;
+    }
+
+    @SuppressLint("MissingPermission")
+    private void openCamera(android.hardware.camera2.CameraManager cm, String id, android.view.Surface surface) {
+        try {
+            cm.openCamera(id, new android.hardware.camera2.CameraDevice.StateCallback() {
+                @Override
+                public void onOpened(android.hardware.camera2.CameraDevice cd) {
+                    camera = cd;
+                    try {
+                        cd.createCaptureSession(java.util.Collections.singletonList(surface),
+                                new android.hardware.camera2.CameraCaptureSession.StateCallback() {
+                                    @Override
+                                    public void onConfigured(android.hardware.camera2.CameraCaptureSession sess) {
+                                        camSession = sess;
+                                        try {
+                                            android.hardware.camera2.CaptureRequest.Builder b =
+                                                    cd.createCaptureRequest(android.hardware.camera2.CameraDevice.TEMPLATE_PREVIEW);
+                                            b.addTarget(surface);
+                                            sess.setRepeatingRequest(b.build(), null, captureHandler);
+                                            extraStatus = "카메라 " + id + " 켜짐";
+                                        } catch (Exception e) {
+                                            extraStatus = "카메라 영상 시작 실패: " + e.getClass().getSimpleName();
+                                        }
+                                    }
+
+                                    @Override
+                                    public void onConfigureFailed(android.hardware.camera2.CameraCaptureSession sess) {
+                                        extraStatus = "카메라 설정 실패";
+                                    }
+                                }, captureHandler);
+                    } catch (Exception e) {
+                        extraStatus = "카메라 세션 실패: " + e.getClass().getSimpleName();
+                    }
+                }
+
+                @Override
+                public void onDisconnected(android.hardware.camera2.CameraDevice cd) {
+                    cd.close();
+                    extraStatus = "카메라 연결 끊김";
+                }
+
+                @Override
+                public void onError(android.hardware.camera2.CameraDevice cd, int error) {
+                    cd.close();
+                    extraStatus = "카메라 오류 " + error;
+                }
+            }, captureHandler);
+        } catch (Exception e) {
+            extraStatus = "카메라 열기 실패: " + e.getClass().getSimpleName();
+        }
+    }
+
+    void stopCamera() {
+        if (camSession != null) {
+            try {
+                camSession.close();
+            } catch (Exception ignored) {
+            }
+            camSession = null;
+        }
+        if (camera != null) {
+            camera.close();
+            camera = null;
+        }
+        if (camPanel != null) {
+            if (stage != null) stage.removeView(camPanel.view);
+            webPanels.remove(camPanel);
+            if (selected == camPanel) selected = webPanels.isEmpty() ? null : webPanels.get(webPanels.size() - 1);
+            camPanel = null;
+        }
     }
 
     // ----- separate app display (experimental) -----
@@ -366,7 +548,8 @@ public class LightService extends Service implements LightImu.Listener {
         if (appReader != null) appReader.close();
         if (projection != null) projection.stop();
         if (captureThread != null) captureThread.quitSafely();
-        for (WebPanel p : webPanels) p.view.destroy();
+        stopCamera();
+        for (WebPanel p : webPanels) if (p.web) p.webView().destroy();
         webPanels.clear();
         if (stage != null && overlayWm != null) {
             try {
@@ -401,7 +584,10 @@ public class LightService extends Service implements LightImu.Listener {
                 .addAction(new Notification.Action.Builder(null, "중지", stopPi).build())
                 .setOngoing(true)
                 .build();
-        if (Build.VERSION.SDK_INT >= 29) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                    | ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);
+        } else if (Build.VERSION.SDK_INT >= 29) {
             startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
         } else {
             startForeground(1, n);
@@ -452,7 +638,8 @@ public class LightService extends Service implements LightImu.Listener {
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_FULLSCREEN
-                        | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                        | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                        | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.OPAQUE);
         try {
             overlayWm.addView(stage, lp);
