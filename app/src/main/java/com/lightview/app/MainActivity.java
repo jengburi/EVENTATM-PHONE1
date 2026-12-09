@@ -34,7 +34,7 @@ public class MainActivity extends Activity implements LightImu.Listener {
 
     // Orientation state (degrees), only touched on the IMU thread except reset flags
     private float yaw, pitch, roll;
-    private float biasX, biasY, biasZ;
+    private final OrientationFilter filter = new OrientationFilter();
     private double sumX, sumY, sumZ;
     private int biasCount;
     private long calibStartUs = -1;
@@ -100,12 +100,12 @@ public class MainActivity extends Activity implements LightImu.Listener {
         setContentView(root);
         hideSystemUi();
 
-        IntentFilter filter = new IntentFilter(ACTION_USB_PERMISSION);
-        filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+        IntentFilter usbFilter = new IntentFilter(ACTION_USB_PERMISSION);
+        usbFilter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
         if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            registerReceiver(usbReceiver, usbFilter, Context.RECEIVER_NOT_EXPORTED);
         } else {
-            registerReceiver(usbReceiver, filter);
+            registerReceiver(usbReceiver, usbFilter);
         }
 
         refreshDeviceList();
@@ -291,22 +291,21 @@ public class MainActivity extends Activity implements LightImu.Listener {
             sumX += gx; sumY += gy; sumZ += gz;
             biasCount++;
             if (tsUs - calibStartUs >= CALIBRATION_US && biasCount > 0) {
-                biasX = (float) (sumX / biasCount);
-                biasY = (float) (sumY / biasCount);
-                biasZ = (float) (sumZ / biasCount);
+                filter.setBias((float) (sumX / biasCount), (float) (sumY / biasCount),
+                        (float) (sumZ / biasCount));
+                filter.reset();
                 calibStartUs = -1;
-                yaw = pitch = roll = 0;
                 status = "보정 완료. 고개를 돌려보세요";
             }
         } else {
             if (recenterRequested) {
                 recenterRequested = false;
-                yaw = pitch = roll = 0;
+                filter.recenter();
             }
-            // RUB axes: y = turn left/right (yaw), x = look up/down (pitch), z = tilt (roll)
-            yaw += (gy - biasY) * dt;
-            pitch += (gx - biasX) * dt;
-            roll += (gz - biasZ) * dt;
+            filter.update(gx, gy, gz, ax, ay, az, dt);
+            yaw = filter.yaw;
+            pitch = filter.pitch;
+            roll = filter.roll;
         }
 
         screen.setPose(flipYaw ? -yaw : yaw, flipPitch ? -pitch : pitch, rollEnabled ? roll : 0f);
@@ -322,6 +321,8 @@ public class MainActivity extends Activity implements LightImu.Listener {
                 rateHz, yaw, pitch, roll)
                 + String.format(Locale.US, "gyro %.2f %.2f %.2f  acc %.2f %.2f %.2f\n",
                 lastGx, lastGy, lastGz, lastAx, lastAy, lastAz)
+                + String.format(Locale.US, "bias %.2f %.2f %.2f  회전 %.1f deg/s\n",
+                filter.biasX(), filter.biasY(), filter.biasZ(), filter.rateDeg)
                 + deviceList;
         if (screen != null) screen.setInfo(text);
     }
