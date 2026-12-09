@@ -6,185 +6,167 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.hardware.display.DisplayManager;
 import android.hardware.usb.UsbDevice;
-import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbManager;
+import android.media.projection.MediaProjectionConfig;
+import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
 import java.util.Locale;
 
 /**
- * Step 1 test app: does the S24 see the Light's sensors, and can we hold a screen still in space?
+ * Control screen on the phone. [시작] walks through the permissions, then starts LightService,
+ * which shows the phone screen in a world-locked panel on the glasses.
  */
-public class MainActivity extends Activity implements LightImu.Listener {
+public class MainActivity extends Activity {
 
     private static final String ACTION_USB_PERMISSION = "com.lightview.app.USB_PERMISSION";
+    private static final int REQ_CAMERA = 1;
+    private static final int REQ_NOTIFY = 2;
+    private static final int REQ_PROJECTION = 3;
 
     private UsbManager usbManager;
-    private LightImu imu;
-    private VirtualScreenView screen;
-
-    // Orientation state (degrees), only touched on the IMU thread except reset flags
-    private float yaw, pitch, roll;
-    private final OrientationFilter filter = new OrientationFilter();
-    private long lastTsUs = -1;
-    private volatile boolean recenterRequested;
-    private volatile boolean recalibrateRequested;
-    private volatile boolean flipYaw, flipPitch, rollEnabled = true;
-
-    // For the info overlay
-    private volatile String status = "안경을 꽂고 [연결]을 누르세요";
-    private volatile String deviceList = "";
-    private int sampleCount;
-    private long rateWindowStartMs;
-    private float rateHz;
-    private float lastGx, lastGy, lastGz, lastAx, lastAy, lastAz;
-    private long lastInfoMs;
+    private TextView statusView;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private String stepMessage = "안경을 꽂고 [시작]을 누르세요";
+    private boolean waitingForOverlay;
+    private boolean notifyAsked;
 
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            String action = intent.getAction();
-            if (ACTION_USB_PERMISSION.equals(action)) {
-                UsbDevice device = getDeviceExtra(intent);
-                boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
-                if (device != null && granted) {
-                    openDevice(device);
+            if (ACTION_USB_PERMISSION.equals(intent.getAction())) {
+                if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+                    proceed();
                 } else {
-                    setStatus("USB 권한이 거부됐어요. [연결]을 다시 누르세요");
+                    stepMessage = "USB 권한이 거부됐어요. [시작]을 다시 누르세요";
                 }
-            } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
-                UsbDevice device = getDeviceExtra(intent);
-                if (device != null && LightImu.isOv580(device)) {
-                    imu.close();
-                    setStatus("안경이 분리됐어요");
-                }
-                refreshDeviceList();
             }
+        }
+    };
+
+    private final Runnable refresher = new Runnable() {
+        @Override
+        public void run() {
+            refreshStatus();
+            handler.postDelayed(this, 300);
         }
     };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
-        imu = new LightImu(this);
 
-        FrameLayout root = new FrameLayout(this);
-        screen = new VirtualScreenView(this);
-        root.addView(screen, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.rgb(16, 20, 28));
+        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        root.setPadding(pad, pad, pad, pad);
 
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setOrientation(LinearLayout.HORIZONTAL);
-        buttons.setGravity(Gravity.CENTER);
-        addButton(buttons, "연결", v -> connect());
-        addButton(buttons, "가운데로", v -> recenterRequested = true);
-        addButton(buttons, "보정", v -> recalibrateRequested = true);
-        addButton(buttons, "좌우반전", v -> flipYaw = !flipYaw);
-        addButton(buttons, "상하반전", v -> flipPitch = !flipPitch);
-        addButton(buttons, "기울기", v -> rollEnabled = !rollEnabled);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        root.addView(buttons, lp);
+        TextView title = new TextView(this);
+        title.setText("LightView");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(24);
+        root.addView(title);
+
+        LinearLayout row1 = row();
+        addButton(row1, "시작", v -> proceed());
+        addButton(row1, "중지", v -> stopService(new Intent(this, LightService.class)));
+        root.addView(row1);
+
+        LinearLayout row2 = row();
+        addButton(row2, "가운데로", v -> {
+            LightService s = LightService.instance;
+            if (s != null) s.requestRecenter();
+        });
+        addButton(row2, "보정", v -> {
+            LightService s = LightService.instance;
+            if (s != null) s.requestRecalibrate();
+        });
+        root.addView(row2);
+
+        LinearLayout row3 = row();
+        addButton(row3, "작게", v -> VirtualScreenView.sizeScale = Math.max(0.4f, VirtualScreenView.sizeScale - 0.1f));
+        addButton(row3, "크게", v -> VirtualScreenView.sizeScale = Math.min(2.5f, VirtualScreenView.sizeScale + 0.1f));
+        root.addView(row3);
+
+        statusView = new TextView(this);
+        statusView.setTextColor(Color.rgb(170, 255, 170));
+        statusView.setTypeface(android.graphics.Typeface.MONOSPACE);
+        statusView.setTextSize(13);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(statusView);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        TextView help = new TextView(this);
+        help.setTextColor(Color.rgb(200, 200, 200));
+        help.setTextSize(13);
+        help.setText("사용법: [시작] → 권한 허용 → 화면 녹화는 '전체 화면' 선택 → "
+                + "고개를 2~3초 가만히. 그다음 유튜브 등 아무 앱이나 여세요. "
+                + "폰 화면이 안경 속 공중 패널에 나와요.");
+        root.addView(help);
         setContentView(root);
-        hideSystemUi();
 
-        IntentFilter usbFilter = new IntentFilter(ACTION_USB_PERMISSION);
-        usbFilter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+        IntentFilter f = new IntentFilter(ACTION_USB_PERMISSION);
         if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(usbReceiver, usbFilter, Context.RECEIVER_NOT_EXPORTED);
+            registerReceiver(usbReceiver, f, Context.RECEIVER_NOT_EXPORTED);
         } else {
-            registerReceiver(usbReceiver, usbFilter);
-        }
-
-        refreshDeviceList();
-        handleIntent(getIntent());
-    }
-
-    @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        handleIntent(intent);
-    }
-
-    private void handleIntent(Intent intent) {
-        if (intent != null && UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) {
-            refreshDeviceList();
-            connect();
+            registerReceiver(usbReceiver, f);
         }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        hideSystemUi();
+        handler.post(refresher);
+        if (waitingForOverlay) {
+            waitingForOverlay = false;
+            if (Settings.canDrawOverlays(this)) proceed();
+            else stepMessage = "'다른 앱 위에 표시' 권한이 필요해요. [시작]을 다시 누르세요";
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        handler.removeCallbacks(refresher);
+        super.onPause();
     }
 
     @Override
     protected void onDestroy() {
-        imu.close();
         unregisterReceiver(usbReceiver);
         super.onDestroy();
+    }
+
+    private LinearLayout row() {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER);
+        return r;
     }
 
     private void addButton(LinearLayout parent, String label, View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
-        b.setAlpha(0.55f);
         b.setOnClickListener(l);
         parent.addView(b, new LinearLayout.LayoutParams(0, -2, 1f));
-    }
-
-    @SuppressWarnings("deprecation")
-    private void hideSystemUi() {
-        getWindow().getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                        | View.SYSTEM_UI_FLAG_FULLSCREEN
-                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
-    }
-
-    @SuppressWarnings("deprecation")
-    private static UsbDevice getDeviceExtra(Intent intent) {
-        if (Build.VERSION.SDK_INT >= 33) {
-            return intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
-        }
-        return intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-    }
-
-    /** Lists every USB device the phone sees: the key diagnostic on the S24. */
-    private void refreshDeviceList() {
-        StringBuilder sb = new StringBuilder();
-        int n = 0;
-        for (UsbDevice d : usbManager.getDeviceList().values()) {
-            n++;
-            String tag = "";
-            if (LightImu.isOv580(d)) tag = "  <- 센서(OV580)";
-            else if (d.getVendorId() == LightImu.MCU_VID && d.getProductId() == LightImu.MCU_PID)
-                tag = "  <- 안경 컨트롤러(MCU)";
-            sb.append(String.format(Locale.US, "USB %04x:%04x  인터페이스 %d개%s\n",
-                    d.getVendorId(), d.getProductId(), d.getInterfaceCount(), tag));
-            if (LightImu.isOv580(d)) {
-                for (int i = 0; i < d.getInterfaceCount(); i++) {
-                    UsbInterface it = d.getInterface(i);
-                    sb.append(String.format(Locale.US, "   #%d class=%d ep=%d\n",
-                            it.getId(), it.getInterfaceClass(), it.getEndpointCount()));
-                }
-            }
-        }
-        if (n == 0) sb.append("USB 장치가 하나도 안 보여요\n");
-        deviceList = sb.toString();
-        updateInfo(true);
     }
 
     private UsbDevice findOv580() {
@@ -194,122 +176,102 @@ public class MainActivity extends Activity implements LightImu.Listener {
         return null;
     }
 
-    private void connect() {
-        refreshDeviceList();
-        UsbDevice device = findOv580();
-        if (device == null) {
-            setStatus("라이트 센서(05a9:0680)가 안 보여요");
+    /** Checks each requirement in order and asks for the first missing one. */
+    private void proceed() {
+        if (LightService.instance != null) {
+            stepMessage = "이미 실행 중이에요";
             return;
         }
-        if (usbManager.hasPermission(device)) {
-            openDevice(device);
+        UsbDevice ov = findOv580();
+        if (ov == null) {
+            stepMessage = "안경 센서(05a9:0680)가 안 보여요. 안경을 꽂아주세요";
             return;
         }
-        // The OV580 has camera (UVC) interfaces: Android auto-denies USB permission
-        // unless the app already holds CAMERA permission.
-        if (checkSelfPermission(android.Manifest.permission.CAMERA)
-                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            setStatus("카메라 권한을 허용해 주세요 (안경 센서 칩 접근에 필요)");
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            stepMessage = "카메라 권한을 허용해 주세요 (안경 센서 칩 접근에 필요)";
             requestPermissions(new String[]{android.Manifest.permission.CAMERA}, REQ_CAMERA);
             return;
         }
-        Intent intent = new Intent(ACTION_USB_PERMISSION).setPackage(getPackageName());
-        int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
-        PendingIntent pi = PendingIntent.getBroadcast(this, 0, intent, flags);
-        setStatus("USB 권한을 허용해 주세요");
-        usbManager.requestPermission(device, pi);
+        if (!usbManager.hasPermission(ov)) {
+            stepMessage = "USB 권한을 허용해 주세요";
+            Intent i = new Intent(ACTION_USB_PERMISSION).setPackage(getPackageName());
+            int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+            usbManager.requestPermission(ov, PendingIntent.getBroadcast(this, 0, i, flags));
+            return;
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            stepMessage = "목록에서 LightView를 찾아 '다른 앱 위에 표시'를 켜고 돌아오세요";
+            waitingForOverlay = true;
+            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33 && !notifyAsked
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notifyAsked = true;
+            stepMessage = "알림 권한을 허용해 주세요 (실행 중 표시용)";
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFY);
+            return;
+        }
+        if (LightService.findGlassesDisplay(this) == null) {
+            stepMessage = "안경 디스플레이가 안 보여요. 안경 연결을 확인하세요";
+            return;
+        }
+        MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        Intent capture = Build.VERSION.SDK_INT >= 34
+                ? mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                : mpm.createScreenCaptureIntent();
+        stepMessage = "화면 녹화를 허용해 주세요 ('전체 화면' 선택)";
+        startActivityForResult(capture, REQ_PROJECTION);
     }
-
-    private static final int REQ_CAMERA = 1;
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
-        if (requestCode != REQ_CAMERA) return;
-        if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            connect();
-        } else {
-            setStatus("카메라 권한이 없으면 안경 센서에 접근할 수 없어요. [연결]을 다시 누르세요");
-        }
-    }
-
-    private void openDevice(UsbDevice device) {
-        String error = imu.open(usbManager, device);
-        if (error != null) {
-            setStatus(error);
+        if (requestCode == REQ_CAMERA
+                && (results.length == 0 || results[0] != PackageManager.PERMISSION_GRANTED)) {
+            stepMessage = "카메라 권한이 없으면 안경 센서에 접근할 수 없어요";
             return;
         }
-        recalibrateRequested = true;
-        setStatus("연결됨. 고개를 가만히 두세요 (자동 보정)");
-        imu.start();
-    }
-
-    private void setStatus(String s) {
-        status = s;
-        updateInfo(true);
-    }
-
-    // ---- IMU callbacks (background thread) ----
-
-    @Override
-    public void onStatus(String message) {
-        setStatus(message);
+        proceed(); // notification permission is optional: continue either way
     }
 
     @Override
-    public void onSample(float gx, float gy, float gz, float ax, float ay, float az, long tsUs) {
-        lastGx = gx; lastGy = gy; lastGz = gz;
-        lastAx = ax; lastAy = ay; lastAz = az;
-
-        long nowMs = System.currentTimeMillis();
-        sampleCount++;
-        if (rateWindowStartMs == 0) rateWindowStartMs = nowMs;
-        if (nowMs - rateWindowStartMs >= 1000) {
-            rateHz = sampleCount * 1000f / (nowMs - rateWindowStartMs);
-            sampleCount = 0;
-            rateWindowStartMs = nowMs;
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PROJECTION) return;
+        if (resultCode != RESULT_OK || data == null) {
+            stepMessage = "화면 녹화가 취소됐어요. [시작]을 다시 누르세요";
+            return;
         }
-
-        if (recalibrateRequested) {
-            recalibrateRequested = false;
-            filter.startCalibration();
-            status = "보정 중... 고개를 가만히 두세요";
-        }
-
-        float dt = 0f;
-        if (lastTsUs >= 0) dt = (tsUs - lastTsUs) / 1_000_000f;
-        lastTsUs = tsUs;
-        if (dt <= 0f || dt > 0.1f) dt = 0f; // skip bad/huge gaps
-
-        if (recenterRequested) {
-            recenterRequested = false;
-            filter.recenter();
-        }
-        filter.update(gx, gy, gz, ax, ay, az, dt);
-        if (filter.consumeJustCalibrated()) {
-            filter.recenter();
-            status = "보정 완료. 고개를 돌려보세요";
-        }
-        yaw = filter.yaw;
-        pitch = filter.pitch;
-        roll = filter.roll;
-
-        screen.setPose(flipYaw ? -yaw : yaw, flipPitch ? -pitch : pitch, rollEnabled ? roll : 0f);
-        updateInfo(false);
+        Intent svc = new Intent(this, LightService.class)
+                .putExtra(LightService.EXTRA_RESULT_CODE, resultCode)
+                .putExtra(LightService.EXTRA_DATA, data);
+        startForegroundService(svc);
+        stepMessage = "실행 중. 이제 유튜브 등 아무 앱이나 열어보세요";
     }
 
-    private void updateInfo(boolean force) {
-        long now = System.currentTimeMillis();
-        if (!force && now - lastInfoMs < 150) return;
-        lastInfoMs = now;
-        String text = status + "\n"
-                + String.format(Locale.US, "수신 %.0f Hz   yaw %.1f  pitch %.1f  roll %.1f\n",
-                rateHz, yaw, pitch, roll)
-                + String.format(Locale.US, "gyro %.2f %.2f %.2f  acc %.2f %.2f %.2f\n",
-                lastGx, lastGy, lastGz, lastAx, lastAy, lastAz)
-                + String.format(Locale.US, "bias %.2f %.2f %.2f  회전 %.1f deg/s\n",
-                filter.biasX(), filter.biasY(), filter.biasZ(), filter.rateDeg)
-                + deviceList;
-        if (screen != null) screen.setInfo(text);
+    private void refreshStatus() {
+        StringBuilder sb = new StringBuilder();
+        sb.append(stepMessage).append("\n\n");
+        if (LightService.instance != null) {
+            sb.append(LightService.status).append("\n");
+        } else if (!LightService.status.isEmpty()) {
+            sb.append("서비스: ").append(LightService.status).append("\n");
+        }
+        sb.append(String.format(Locale.US, "패널 크기 x%.1f\n\n", VirtualScreenView.sizeScale));
+
+        DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        sb.append("디스플레이:\n");
+        for (Display d : dm.getDisplays()) {
+            sb.append(String.format(Locale.US, " #%d %s %dx%d\n", d.getDisplayId(), d.getName(),
+                    d.getMode().getPhysicalWidth(), d.getMode().getPhysicalHeight()));
+        }
+        sb.append("USB:\n");
+        for (UsbDevice d : usbManager.getDeviceList().values()) {
+            String tag = LightImu.isOv580(d) ? " 센서" : "";
+            sb.append(String.format(Locale.US, " %04x:%04x%s\n", d.getVendorId(), d.getProductId(), tag));
+        }
+        statusView.setText(sb.toString());
     }
 }
