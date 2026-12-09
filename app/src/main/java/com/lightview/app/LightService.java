@@ -51,6 +51,19 @@ public class LightService extends Service implements LightImu.Listener, VirtualS
     private static final String CHANNEL = "lightview";
     private static final int MAX_CAPTURE_SIDE = 1280;
 
+    /** 0 = fixed in space, 1 = follows the head, 2 = smooth follow. */
+    public static final int MODE_FIXED = 0, MODE_FOLLOW = 1, MODE_SMOOTH = 2;
+    static volatile int mode = MODE_FIXED;
+    static final String[] MODE_NAMES = {"고정", "따라오기", "부드럽게 따라오기"};
+
+    // Smooth follow: start moving when the panel is this far off-center, stop when close
+    private static final float SMOOTH_START_YAW = 12f, SMOOTH_START_PITCH = 9f;
+    private static final float SMOOTH_STOP = 1.0f;
+    private static final float SMOOTH_SPEED = 3.0f; // 1/s
+
+    /** Latency compensation: draw where the head will be this many ms from now. */
+    static volatile int predictMs = 40;
+
     static volatile LightService instance;
     static volatile String status = "";
 
@@ -78,6 +91,10 @@ public class LightService extends Service implements LightImu.Listener, VirtualS
     private volatile boolean recenterRequested;
     private volatile boolean recalibrateRequested;
     private long lastTsUs = -1;
+    // Where the panel sits in the world (degrees, same frame as filter.yaw/pitch)
+    private float anchorYaw, anchorPitch;
+    private boolean smoothMoving;
+    private int lastMode = MODE_FIXED;
     private String imuStatus = "";
     private String screenStatus = "";
     private long lastInfoMs;
@@ -379,14 +396,63 @@ public class LightService extends Service implements LightImu.Listener, VirtualS
         if (recenterRequested) {
             recenterRequested = false;
             filter.recenter();
+            anchorYaw = anchorPitch = 0f;
         }
         filter.update(gx, gy, gz, ax, ay, az, dt);
         if (filter.consumeJustCalibrated()) {
             filter.recenter();
+            anchorYaw = anchorPitch = 0f;
             imuStatus = "보정 완료";
         }
-        if (panel != null) panel.setPose(filter.yaw, filter.pitch, filter.roll);
+
+        // Predict ahead to hide sensor-to-display delay (rates are in the glasses frame,
+        // close enough to yaw/pitch/roll rates for normal head poses)
+        float ahead = predictMs / 1000f;
+        float headYaw = filter.yaw + filter.rateY * ahead;
+        float headPitch = filter.pitch + filter.rateX * ahead;
+        float headRoll = filter.roll + filter.rateZ * ahead;
+        int m = mode;
+        if (m != lastMode) {
+            // Leave the panel where it is right now on screen when switching mode
+            if (lastMode == MODE_FOLLOW) {
+                anchorYaw = headYaw;
+                anchorPitch = headPitch;
+            }
+            smoothMoving = false;
+            lastMode = m;
+        }
+        float offYaw, offPitch, roll;
+        if (m == MODE_FOLLOW) {
+            anchorYaw = headYaw;
+            anchorPitch = headPitch;
+            offYaw = offPitch = roll = 0f;
+        } else {
+            float dy = wrap(headYaw - anchorYaw), dp = headPitch - anchorPitch;
+            if (m == MODE_SMOOTH) {
+                if (!smoothMoving && (Math.abs(dy) > SMOOTH_START_YAW || Math.abs(dp) > SMOOTH_START_PITCH)) {
+                    smoothMoving = true;
+                }
+                if (smoothMoving) {
+                    float k = Math.min(1f, SMOOTH_SPEED * dt);
+                    anchorYaw = wrap(anchorYaw + dy * k);
+                    anchorPitch += dp * k;
+                    dy = wrap(headYaw - anchorYaw);
+                    dp = headPitch - anchorPitch;
+                    if (Math.abs(dy) < SMOOTH_STOP && Math.abs(dp) < SMOOTH_STOP) smoothMoving = false;
+                }
+            }
+            offYaw = dy;
+            offPitch = dp;
+            roll = headRoll;
+        }
+        if (panel != null) panel.setPose(offYaw, offPitch, roll);
         updateInfo(false);
+    }
+
+    private static float wrap(float a) {
+        while (a > 180f) a -= 360f;
+        while (a < -180f) a += 360f;
+        return a;
     }
 
     private void setStatus(String s) {
@@ -398,7 +464,8 @@ public class LightService extends Service implements LightImu.Listener, VirtualS
         if (!force && now - lastInfoMs < 300) return;
         lastInfoMs = now;
         status = imuStatus + "\n" + screenStatus
-                + String.format(Locale.US, "\n캡처 %dx%d   yaw %.1f pitch %.1f", capW, capH, filter.yaw, filter.pitch);
+                + String.format(Locale.US, "\n모드: %s  지연보정 %dms\n캡처 %dx%d   yaw %.1f pitch %.1f",
+                MODE_NAMES[mode], predictMs, capW, capH, filter.yaw, filter.pitch);
         // On the glasses, show text only while calibrating
         if (panel != null) panel.setInfo(filter.isCalibrating() ? "보정 중... 고개를 가만히 두세요" : "");
     }

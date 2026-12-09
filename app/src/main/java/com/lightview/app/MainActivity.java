@@ -101,6 +101,17 @@ public class MainActivity extends Activity {
         });
         root.addView(row2);
 
+        LinearLayout rowMode = row();
+        addButton(rowMode, "고정", v -> LightService.mode = LightService.MODE_FIXED);
+        addButton(rowMode, "따라오기", v -> LightService.mode = LightService.MODE_FOLLOW);
+        addButton(rowMode, "부드럽게", v -> LightService.mode = LightService.MODE_SMOOTH);
+        root.addView(rowMode);
+
+        LinearLayout rowPredict = row();
+        addButton(rowPredict, "지연보정 -", v -> LightService.predictMs = Math.max(0, LightService.predictMs - 10));
+        addButton(rowPredict, "지연보정 +", v -> LightService.predictMs = Math.min(120, LightService.predictMs + 10));
+        root.addView(rowPredict);
+
         LinearLayout row3 = row();
         addButton(row3, "작게", v -> VirtualScreenView.sizeScale = Math.max(0.4f, VirtualScreenView.sizeScale - 0.1f));
         addButton(row3, "크게", v -> VirtualScreenView.sizeScale = Math.min(2.5f, VirtualScreenView.sizeScale + 0.1f));
@@ -259,7 +270,8 @@ public class MainActivity extends Activity {
         } else if (!LightService.status.isEmpty()) {
             sb.append("서비스: ").append(LightService.status).append("\n");
         }
-        sb.append(String.format(Locale.US, "패널 크기 x%.1f\n\n", VirtualScreenView.sizeScale));
+        sb.append(String.format(Locale.US, "모드: %s   지연보정 %dms   패널 크기 x%.1f\n\n",
+                LightService.MODE_NAMES[LightService.mode], LightService.predictMs, VirtualScreenView.sizeScale));
 
         DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         sb.append("디스플레이:\n");

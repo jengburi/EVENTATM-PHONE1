@@ -48,6 +48,9 @@ public class OrientationFilter {
     public float yaw, pitch, roll;
     // Last bias-corrected rate magnitude (deg/s), for display
     public float rateDeg;
+    // Bias-corrected, lightly smoothed rates (deg/s): x = pitch, y = yaw, z = roll
+    public float rateX, rateY, rateZ;
+    private static final float RATE_SMOOTH = 0.08f;
 
     public void setBias(float x, float y, float z) {
         bx = x; by = y; bz = z;
@@ -134,6 +137,9 @@ public class OrientationFilter {
 
         float wx = gxDeg - bx, wy = gyDeg - by, wz = gzDeg - bz;
         rateDeg = (float) Math.sqrt(wx * wx + wy * wy + wz * wz);
+        rateX += RATE_SMOOTH * (wx - rateX);
+        rateY += RATE_SMOOTH * (wy - rateY);
+        rateZ += RATE_SMOOTH * (wz - rateZ);
 
         // rad/s
         wx *= DEG; wy *= DEG; wz *= DEG;
