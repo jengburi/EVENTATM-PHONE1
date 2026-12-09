@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- The OV580 chip also has camera (UVC) interfaces; Android denies USB access
+         to such devices unless the app holds CAMERA permission. -->
+    <uses-permission android:name="android.permission.CAMERA" />
 
     <application
         android:label="LightView"

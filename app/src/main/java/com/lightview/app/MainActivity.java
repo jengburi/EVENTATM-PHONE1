@@ -209,11 +209,32 @@ public class MainActivity extends Activity implements LightImu.Listener {
             openDevice(device);
             return;
         }
+        // The OV580 has camera (UVC) interfaces: Android auto-denies USB permission
+        // unless the app already holds CAMERA permission.
+        if (checkSelfPermission(android.Manifest.permission.CAMERA)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            setStatus("카메라 권한을 허용해 주세요 (안경 센서 칩 접근에 필요)");
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA}, REQ_CAMERA);
+            return;
+        }
         Intent intent = new Intent(ACTION_USB_PERMISSION).setPackage(getPackageName());
         int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
         PendingIntent pi = PendingIntent.getBroadcast(this, 0, intent, flags);
         setStatus("USB 권한을 허용해 주세요");
         usbManager.requestPermission(device, pi);
+    }
+
+    private static final int REQ_CAMERA = 1;
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode != REQ_CAMERA) return;
+        if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            connect();
+        } else {
+            setStatus("카메라 권한이 없으면 안경 센서에 접근할 수 없어요. [연결]을 다시 누르세요");
+        }
     }
 
     private void openDevice(UsbDevice device) {
