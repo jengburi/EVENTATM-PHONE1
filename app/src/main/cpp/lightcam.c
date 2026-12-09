@@ -19,6 +19,17 @@ static uvc_device_handle_t *g_devh;
 static int g_streaming;
 static int g_format_code; // 1 = MJPEG, 2 = YUYV
 static pthread_key_t g_key;
+static char g_usblog[400];
+
+/* Keep the last libusb warnings/errors so they can be shown in the app. */
+static void usb_log_cb(libusb_context *ctx, enum libusb_log_level level, const char *str) {
+    size_t len = strlen(g_usblog), add = strlen(str);
+    if (len + add >= sizeof g_usblog) {
+        len = 0;
+        g_usblog[0] = 0;
+    }
+    if (add < sizeof g_usblog) strcat(g_usblog, str);
+}
 
 static void detach_thread(void *unused) {
     (*g_vm)->DetachCurrentThread(g_vm);
@@ -68,7 +79,10 @@ Java_com_lightview_app_GlassesCamera_nativeStart(JNIEnv *env, jobject thiz, jint
     char formats[600] = "";
     cleanup(env);
 
+    g_usblog[0] = 0;
     libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
+    libusb_set_log_cb(NULL, usb_log_cb, LIBUSB_LOG_CB_GLOBAL);
+    libusb_set_option(NULL, LIBUSB_OPTION_LOG_LEVEL, LIBUSB_LOG_LEVEL_WARNING);
     uvc_error_t r = uvc_init(&g_ctx, NULL);
     if (r < 0) {
         snprintf(msg, sizeof msg, "ERR uvc_init %s", uvc_strerror(r));
@@ -83,73 +97,59 @@ Java_com_lightview_app_GlassesCamera_nativeStart(JNIEnv *env, jobject thiz, jint
         return (*env)->NewStringUTF(env, msg);
     }
 
-    // Pick a format: MJPEG up to 1280 wide preferred, else YUYV up to 640 wide.
+    // List what the camera offers
     const uvc_format_desc_t *fmt;
-    int bestW = 0, bestH = 0, bestFps = 30, bestCode = 0;
     for (fmt = uvc_get_format_descs(g_devh); fmt; fmt = fmt->next) {
-        int code = 0;
-        const char *name = "other";
-        if (fmt->bDescriptorSubtype == UVC_VS_FORMAT_MJPEG) {
-            code = 1;
-            name = "MJPEG";
-        } else if (fmt->bDescriptorSubtype == UVC_VS_FORMAT_UNCOMPRESSED
-                   && memcmp(fmt->fourccFormat, "YUY2", 4) == 0) {
-            code = 2;
-            name = "YUYV";
-        } else if (fmt->bDescriptorSubtype == UVC_VS_FORMAT_UNCOMPRESSED) {
-            name = "raw";
-        }
+        const char *name = fmt->bDescriptorSubtype == UVC_VS_FORMAT_MJPEG ? "MJPEG"
+                : (fmt->bDescriptorSubtype == UVC_VS_FORMAT_UNCOMPRESSED ? "YUYV" : "other");
         const uvc_frame_desc_t *fr;
         for (fr = fmt->frame_descs; fr; fr = fr->next) {
             int fps = fr->dwDefaultFrameInterval ? (int) (10000000 / fr->dwDefaultFrameInterval) : 30;
             size_t len = strlen(formats);
             if (len < sizeof formats - 40)
                 snprintf(formats + len, sizeof formats - len, "%s %dx%d@%d, ", name, fr->wWidth, fr->wHeight, fps);
-            if (code == 0) continue;
-            int limit = code == 1 ? 1280 : 640;
-            if (fr->wWidth > limit) continue;
-            int better = 0;
-            if (bestCode == 0) better = 1;
-            else if (code == 1 && bestCode == 2) better = 1;
-            else if (code == bestCode && fr->wWidth * fr->wHeight > bestW * bestH) better = 1;
-            if (better) {
-                bestW = fr->wWidth;
-                bestH = fr->wHeight;
-                bestFps = fps;
-                bestCode = code;
-            }
         }
-    }
-    if (bestCode == 0) {
-        snprintf(msg, sizeof msg, "ERR 지원 형식 없음: %s", formats);
-        cleanup(env);
-        return (*env)->NewStringUTF(env, msg);
-    }
-
-    uvc_stream_ctrl_t ctrl;
-    r = uvc_get_stream_ctrl_format_size(g_devh, &ctrl,
-                                        bestCode == 1 ? UVC_FRAME_FORMAT_MJPEG : UVC_FRAME_FORMAT_YUYV,
-                                        bestW, bestH, bestFps);
-    if (r < 0) {
-        snprintf(msg, sizeof msg, "ERR 형식 설정 %s | %s", uvc_strerror(r), formats);
-        cleanup(env);
-        return (*env)->NewStringUTF(env, msg);
     }
 
     g_obj = (*env)->NewGlobalRef(env, thiz);
     jclass cls = (*env)->GetObjectClass(env, thiz);
     g_onFrame = (*env)->GetMethodID(env, cls, "onFrame", "([BIII)V");
-    g_format_code = bestCode;
 
-    r = uvc_start_streaming(g_devh, &ctrl, frame_cb, NULL, 0);
-    if (r < 0) {
-        snprintf(msg, sizeof msg, "ERR 스트리밍 시작 %s | %s", uvc_strerror(r), formats);
+    // Try from best to lightest until the USB link accepts the stream
+    struct { int code, w, h, fps; } tries[] = {
+            {1, 1280, 720, 30}, {1, 960, 540, 30}, {1, 640, 480, 30}, {1, 640, 360, 30},
+            {1, 640, 360, 15}, {2, 640, 480, 30}, {2, 320, 240, 30}, {2, 320, 180, 30}};
+    char attempts[400] = "";
+    int ok = 0, i;
+    int bestCode = 0, bestW = 0, bestH = 0, bestFps = 0;
+    for (i = 0; i < (int) (sizeof tries / sizeof tries[0]); i++) {
+        uvc_stream_ctrl_t ctrl;
+        enum uvc_frame_format ff = tries[i].code == 1 ? UVC_FRAME_FORMAT_MJPEG : UVC_FRAME_FORMAT_YUYV;
+        r = uvc_get_stream_ctrl_format_size(g_devh, &ctrl, ff, tries[i].w, tries[i].h, tries[i].fps);
+        if (r < 0) continue; // size not offered
+        g_format_code = tries[i].code;
+        r = uvc_start_streaming(g_devh, &ctrl, frame_cb, NULL, 0);
+        size_t len = strlen(attempts);
+        snprintf(attempts + len, sizeof attempts - len, "%s%dx%d@%d:%s(%d) ",
+                 tries[i].code == 1 ? "MJPEG " : "YUYV ", tries[i].w, tries[i].h, tries[i].fps,
+                 r < 0 ? uvc_strerror(r) : "OK", r);
+        if (r >= 0) {
+            ok = 1;
+            bestCode = tries[i].code;
+            bestW = tries[i].w;
+            bestH = tries[i].h;
+            bestFps = tries[i].fps;
+            break;
+        }
+    }
+    if (!ok) {
+        snprintf(msg, sizeof msg, "ERR 스트리밍 시작 실패\n시도: %s\nUSB: %s", attempts, g_usblog);
         cleanup(env);
         return (*env)->NewStringUTF(env, msg);
     }
     g_streaming = 1;
-    snprintf(msg, sizeof msg, "OK %s %dx%d@%d | %s", bestCode == 1 ? "MJPEG" : "YUYV",
-             bestW, bestH, bestFps, formats);
+    snprintf(msg, sizeof msg, "OK %s %dx%d@%d\n시도: %s", bestCode == 1 ? "MJPEG" : "YUYV",
+             bestW, bestH, bestFps, attempts);
     LOGI("%s", msg);
     return (*env)->NewStringUTF(env, msg);
 }

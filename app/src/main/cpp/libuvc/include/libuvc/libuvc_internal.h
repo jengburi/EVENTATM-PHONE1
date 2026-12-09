@@ -227,9 +227,9 @@ typedef struct uvc_device_info {
  */
 #ifndef LIBUVC_NUM_TRANSFER_BUFS
 #if defined(__APPLE__) && defined(__MACH__)
-#define LIBUVC_NUM_TRANSFER_BUFS 20
+#define LIBUVC_NUM_TRANSFER_BUFS 10
 #else
-#define LIBUVC_NUM_TRANSFER_BUFS 100
+#define LIBUVC_NUM_TRANSFER_BUFS 10 /* Android usbfs memory is limited */
 #endif
 #endif
 

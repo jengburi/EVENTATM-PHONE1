@@ -63,6 +63,9 @@ public class MainActivity extends Activity implements SensorEventListener {
     private boolean waitingForOverlay;
     private boolean notifyAsked;
     private final float[] rotation = new float[9];
+    private boolean haveRotation;
+    /** Which phone axis is the "laser": 0 = top edge (held flat like a remote), 1 = back (held upright). */
+    private int pointAxis;
 
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
         @Override
@@ -190,16 +193,17 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         pointerButton = btn("폰 포인터: 끔", v -> {
             LightService.phonePointerOn = !LightService.phonePointerOn;
-            if (LightService.phonePointerOn) withService(LightService::calibratePointer);
+            if (LightService.phonePointerOn) calibratePointer();
             updatePointerButton();
         });
         pad.addView(row(pointerButton,
-                btn("포인터 맞추기", v -> withService(LightService::calibratePointer)),
+                btn("포인터 맞추기", v -> calibratePointer()),
                 btn("돌아가기", v -> showTouchpad(false))));
 
         TextView area = new TextView(this);
         area.setText("터치패드\n\n탭 = 클릭\n끌기 = 스크롤\n\n폰 포인터를 켜면 폰을 레이저 포인터처럼 겨눠요.\n"
-                + "커서가 어긋나면 정면을 보고 폰도 정면으로 겨눈 채 [포인터 맞추기].\n"
+                + "폰을 눕혀서(리모컨처럼) 들어도, 세워서 들어도 돼요.\n"
+                + "잡는 방식을 바꾸거나 커서가 어긋나면, 정면을 보고 폰도 정면으로 겨눈 채 [포인터 맞추기].\n"
                 + "끄면 고개로 바라보는 곳이 커서예요.");
         area.setTextColor(Color.rgb(90, 90, 90));
         area.setGravity(Gravity.CENTER);
@@ -328,12 +332,37 @@ public class MainActivity extends Activity implements SensorEventListener {
     @Override
     public void onSensorChanged(SensorEvent event) {
         SensorManager.getRotationMatrixFromVector(rotation, event.values);
-        // Direction the top edge of the phone points at, in world coordinates (z = up)
-        float dx = rotation[1], dy = rotation[4], dz = rotation[7];
+        haveRotation = true;
+        sendPointer();
+    }
+
+    /** Sends where the chosen phone axis points (world frame, z = up) as yaw/pitch. */
+    private void sendPointer() {
+        float dx, dy, dz;
+        if (pointAxis == 0) { // top edge (+y)
+            dx = rotation[1];
+            dy = rotation[4];
+            dz = rotation[7];
+        } else {              // out of the back of the phone (-z)
+            dx = -rotation[2];
+            dy = -rotation[5];
+            dz = -rotation[8];
+        }
         float yaw = (float) Math.toDegrees(Math.atan2(-dx, dy));          // left = +
         float pitch = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, dz)))); // up = +
         LightService s = LightService.instance;
         if (s != null) s.setPhoneOrientation(yaw, pitch);
+    }
+
+    /** Picks the phone axis that is closest to level right now, then aligns it with the gaze. */
+    private void calibratePointer() {
+        if (haveRotation) {
+            float topEdgeUp = Math.abs(rotation[7]);   // how vertical the top edge is
+            float backUp = Math.abs(rotation[8]);      // how vertical the back is
+            pointAxis = topEdgeUp <= backUp ? 0 : 1;
+            sendPointer();
+        }
+        withService(LightService::calibratePointer);
     }
 
     @Override
