@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- XREAL(Nreal) Light: OV580 chip (camera + IMU) = 0x05a9:0x0680 -->
+    <usb-device vendor-id="1449" product-id="1664" />
+</resources>
