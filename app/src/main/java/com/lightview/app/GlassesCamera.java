@@ -28,7 +28,11 @@ public class GlassesCamera {
         return d.getVendorId() == VID;
     }
 
-    private native String nativeStart(int fd);
+    private native String nativeStart(int fd, int quality);
+
+    /** 0 = low (clean), 1 = medium, 2 = high (may break up). */
+    public static volatile int quality = 0;
+    public static final String[] QUALITY_NAMES = {"낮음 (깨끗)", "중간", "높음 (깨질 수 있음)"};
 
     private native void nativeStop();
 
@@ -82,7 +86,7 @@ public class GlassesCamera {
         if (connection == null) return "ERR 카메라 USB 장치를 열 수 없어요";
         String r;
         try {
-            r = nativeStart(connection.getFileDescriptor());
+            r = nativeStart(connection.getFileDescriptor(), quality);
         } catch (Throwable t) {
             r = "ERR " + t.getClass().getSimpleName();
         }

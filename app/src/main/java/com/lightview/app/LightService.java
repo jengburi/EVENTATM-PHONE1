@@ -428,6 +428,10 @@ public class LightService extends Service implements LightImu.Listener, android.
     private GlassesCamera glassCam;
     private static final int CAM_PANEL_W = 900;
 
+    boolean isGlassesCameraOn() {
+        return glassCam != null;
+    }
+
     /** Starts the glasses' own colour camera (USB 0817:xxxx) in a panel. Null if not plugged in. */
     String startGlassesCamera() {
         UsbManager um = (UsbManager) getSystemService(Context.USB_SERVICE);

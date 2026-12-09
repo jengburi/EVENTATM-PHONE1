@@ -173,8 +173,15 @@ public class MainActivity extends Activity implements SensorEventListener {
                 btn("카메라 끄기", v -> withService(LightService::stopCamera))));
         root.addView(row(btn("사진 찍기", v -> withService(LightService::takePhotoToast)),
                 btn("AI에게 물어보기", v -> withService(LightService::askAi))));
-        root.addView(row(btn("터치패드 / 포인터", v -> showTouchpad(true)),
-                btn("앱 분리 테스트", v -> testSeparateApp())));
+        Button qualityBtn = btn("카메라 화질: " + GlassesCamera.QUALITY_NAMES[GlassesCamera.quality], null);
+        qualityBtn.setOnClickListener(v -> {
+            GlassesCamera.quality = (GlassesCamera.quality + 1) % 3;
+            qualityBtn.setText("카메라 화질: " + GlassesCamera.QUALITY_NAMES[GlassesCamera.quality]);
+            // restart the camera at the new quality if it is on
+            LightService sv = LightService.instance;
+            if (sv != null && sv.isGlassesCameraOn()) cameraButton();
+        });
+        root.addView(row(btn("터치패드 / 포인터", v -> showTouchpad(true)), qualityBtn));
 
         statusView = new TextView(this);
         statusView.setTextColor(Color.rgb(170, 255, 170));
