@@ -46,6 +46,7 @@ import java.util.Locale;
 public class MainActivity extends Activity implements SensorEventListener {
 
     private static final String ACTION_USB_PERMISSION = "com.lightview.app.USB_PERMISSION";
+    private static final String ACTION_CAM_PERMISSION = "com.lightview.app.CAM_PERMISSION";
     private static final int REQ_CAMERA = 1;
     private static final int REQ_NOTIFY = 2;
     private static final int REQ_PROJECTION = 3;
@@ -66,6 +67,11 @@ public class MainActivity extends Activity implements SensorEventListener {
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+            if (ACTION_CAM_PERMISSION.equals(intent.getAction())) {
+                if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) cameraButton();
+                else stepMessage = "안경 카메라 USB 권한이 거부됐어요";
+                return;
+            }
             if (ACTION_USB_PERMISSION.equals(intent.getAction())) {
                 if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
                     proceed();
@@ -110,6 +116,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         setContentView(rootFrame);
 
         IntentFilter f = new IntentFilter(ACTION_USB_PERMISSION);
+        f.addAction(ACTION_CAM_PERMISSION);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(usbReceiver, f, Context.RECEIVER_NOT_EXPORTED);
         } else {
@@ -159,10 +166,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                 btn("주소 열기", v -> withService(s -> s.openInSelected(url())))));
         root.addView(row(btn("뒤로", v -> withService(LightService::goBackSelected)),
                 btn("패널 닫기", v -> withService(LightService::closeSelected))));
-        root.addView(row(btn("카메라 켜기 / 다음", v -> withService(sv -> {
-                    stepMessage = sv.nextCamera();
-                    sv.setExtraStatus(stepMessage);
-                })),
+        root.addView(row(btn("카메라 켜기 / 다음", v -> cameraButton()),
                 btn("카메라 끄기", v -> withService(LightService::stopCamera))));
         root.addView(row(btn("터치패드 / 포인터", v -> showTouchpad(true)),
                 btn("앱 분리 테스트", v -> testSeparateApp())));
@@ -297,6 +301,26 @@ public class MainActivity extends Activity implements SensorEventListener {
         b.setAllCaps(false);
         b.setOnClickListener(l);
         return b;
+    }
+
+    /** Turns the glasses camera on, asking for its USB permission first if needed. */
+    private void cameraButton() {
+        LightService s = LightService.instance;
+        if (s == null) {
+            stepMessage = "먼저 [시작]을 눌러주세요";
+            return;
+        }
+        for (UsbDevice d : usbManager.getDeviceList().values()) {
+            if (GlassesCamera.isCamera(d) && !usbManager.hasPermission(d)) {
+                stepMessage = "안경 카메라 USB 권한을 허용해 주세요";
+                Intent i = new Intent(ACTION_CAM_PERMISSION).setPackage(getPackageName());
+                int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+                usbManager.requestPermission(d, PendingIntent.getBroadcast(this, 1, i, flags));
+                return;
+            }
+        }
+        stepMessage = s.nextCamera();
+        s.setExtraStatus(stepMessage);
     }
 
     // ===== phone laser pointer =====

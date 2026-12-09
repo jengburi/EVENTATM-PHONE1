@@ -294,6 +294,36 @@ public class LightService extends Service implements LightImu.Listener {
     private android.hardware.camera2.CameraCaptureSession camSession;
     private WebPanel camPanel;
     private int camIndex = -1;
+    private GlassesCamera glassCam;
+    private static final int CAM_PANEL_W = 900;
+
+    /** Starts the glasses' own colour camera (USB 0817:xxxx) in a panel. Null if not plugged in. */
+    String startGlassesCamera() {
+        UsbManager um = (UsbManager) getSystemService(Context.USB_SERVICE);
+        UsbDevice cam = null;
+        for (UsbDevice d : um.getDeviceList().values()) {
+            if (GlassesCamera.isCamera(d)) cam = d;
+        }
+        if (cam == null) return null;
+        if (!um.hasPermission(cam)) return "안경 카메라 USB 권한이 없어요";
+        stopCamera();
+        glassCam = new GlassesCamera(windowCtx);
+        String r = glassCam.start(um, cam);
+        if (r == null || !r.startsWith("OK")) {
+            glassCam = null;
+            return "안경 카메라 실패: " + r;
+        }
+        camPanel = new WebPanel();
+        camPanel.view = glassCam.view();
+        camPanel.web = false;
+        camPanel.relYaw = offYaw;
+        camPanel.relPitch = offPitch;
+        stage.addView(camPanel.view, stage.indexOfChild(cursorView),
+                new FrameLayout.LayoutParams(CAM_PANEL_W, CAM_PANEL_W * 9 / 16));
+        webPanels.add(camPanel);
+        selected = camPanel;
+        return "안경 카메라 켜짐: " + r;
+    }
 
     private static String facingName(Integer f) {
         if (f == null) return "?";
@@ -308,6 +338,8 @@ public class LightService extends Service implements LightImu.Listener {
     /** Turns on the next external (USB) camera and shows it in a panel. Returns a status line. */
     String nextCamera() {
         if (stage == null) return "먼저 [시작]을 눌러주세요";
+        String glasses = startGlassesCamera();
+        if (glasses != null) return glasses;
         android.hardware.camera2.CameraManager cm = getSystemService(android.hardware.camera2.CameraManager.class);
         List<String> external = new ArrayList<>();
         StringBuilder all = new StringBuilder();
@@ -427,6 +459,10 @@ public class LightService extends Service implements LightImu.Listener {
     }
 
     void stopCamera() {
+        if (glassCam != null) {
+            glassCam.stop();
+            glassCam = null;
+        }
         if (camSession != null) {
             try {
                 camSession.close();
@@ -671,6 +707,16 @@ public class LightService extends Service implements LightImu.Listener {
             p.view.setTranslationY(py - p.view.getHeight() / 2f);
         }
 
+        GlassesCamera gc = glassCam;
+        if (gc != null && camPanel != null && gc.width() > 0) {
+            int wantH = Math.round((float) CAM_PANEL_W * gc.height() / gc.width());
+            android.view.ViewGroup.LayoutParams lp = camPanel.view.getLayoutParams();
+            if (lp != null && lp.height != wantH) {
+                lp.height = wantH;
+                camPanel.view.setLayoutParams(lp);
+            }
+        }
+
         // Cursor: where the head looks, or where the phone points
         float cYaw = oy, cPitch = op;
         if (phonePointerOn && pointerCalibrated) {
@@ -842,7 +888,9 @@ public class LightService extends Service implements LightImu.Listener {
         status = imuStatus + "\n" + screenStatus
                 + String.format(Locale.US, "\n모드: %s  지연보정 %dms\n캡처 %dx%d   yaw %.1f pitch %.1f",
                 MODE_NAMES[mode], predictMs, capW, capH, filter.yaw, filter.pitch)
-                + (extra.isEmpty() ? "" : "\n" + extra);
+                + (extra.isEmpty() ? "" : "\n" + extra)
+                + (glassCam != null ? String.format(Locale.US, "\n안경 카메라 %dx%d 프레임 %d",
+                glassCam.width(), glassCam.height(), glassCam.frameCount()) : "");
         VirtualScreenView pp = phonePanel;
         if (pp != null) pp.setInfo(filter.isCalibrating() ? "보정 중... 고개를 가만히 두세요" : "");
     }

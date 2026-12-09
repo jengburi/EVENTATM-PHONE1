@@ -20,6 +20,8 @@ jobs:
       - name: Build debug APK
         run: |
           chmod +x gradlew
+          export NDK_VERSION=$(ls "$ANDROID_HOME/ndk" | sort -V | tail -1)
+          echo "NDK $NDK_VERSION"; ls "$ANDROID_HOME/cmake" || true
           ./gradlew :app:assembleDebug --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk LightView.apk
       - uses: actions/upload-artifact@v4
