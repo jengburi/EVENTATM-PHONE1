@@ -128,7 +128,16 @@ public class GlassesCamera {
 
     public int lastRawH() { return lastRawH; }
 
+    /** Gets every raw frame on the camera thread (used for drift correction). */
+    public interface RawListener {
+        void onRaw(byte[] data, int w, int h);
+    }
+
+    public volatile RawListener rawListener;
+
     private void onFrame(byte[] data, int w, int h, int format) {
+        RawListener rl = rawListener;
+        if (rl != null) rl.onRaw(data, w, h);
         lastRaw = data;
         lastRawW = w;
         lastRawH = h;

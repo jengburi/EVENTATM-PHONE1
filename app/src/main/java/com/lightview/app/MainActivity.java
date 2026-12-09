@@ -176,6 +176,10 @@ public class MainActivity extends Activity implements SensorEventListener {
                     sv.setExtraStatus(stepMessage);
                 })),
                 btn("흑백 카메라 끄기", v -> withService(LightService::stopGreyCamera))));
+        root.addView(row(btn("카메라로 밀림 잡기 켜기/끄기", v -> withService(sv -> {
+                    stepMessage = sv.toggleVisualYaw();
+                    sv.setExtraStatus(stepMessage);
+                }))));
         root.addView(row(btn("진단 저장 (흑백 카메라 켜고 누르기)", v -> withService(sv -> stepMessage = sv.saveDiagnostics()))));
         root.addView(row(btn("사진 찍기", v -> withService(LightService::takePhotoToast)),
                 btn("AI에게 물어보기", v -> withService(LightService::askAi))));

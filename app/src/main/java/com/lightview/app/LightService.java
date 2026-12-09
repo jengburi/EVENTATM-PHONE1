@@ -515,6 +515,23 @@ public class LightService extends Service implements LightImu.Listener, android.
 
     private GlassesCamera greyCam;
     private WebPanel greyPanel;
+    final VisualYaw visual = new VisualYaw();
+
+    /** Turns camera-based drift correction on/off (starts the grey camera if needed). */
+    String toggleVisualYaw() {
+        if (visual.enabled) {
+            visual.enabled = false;
+            visual.reset();
+            return "카메라 밀림 보정 꺼짐";
+        }
+        if (greyCam == null) {
+            String r = startGreyCamera();
+            if (greyCam == null) return r;
+        }
+        visual.enabled = true;
+        visual.reset();
+        return "카메라 밀림 보정 켜짐: 고개를 가만히 → 좌우로 10도쯤 돌렸다 멈추기를 몇 번 하세요";
+    }
 
     boolean isGreyCameraOn() {
         return greyCam != null;
@@ -531,6 +548,8 @@ public class LightService extends Service implements LightImu.Listener, android.
         if (!um.hasPermission(ov)) return "안경 센서 USB 권한이 없어요";
         stopGreyCamera();
         greyCam = new GlassesCamera(windowCtx, 1);
+        greyCam.rawListener = (data, w, h) ->
+                visual.onFrame(data, w, filter.yaw - visual.offset, filter.rateDeg);
         String r = greyCam.start(um, ov);
         if (r == null || !r.startsWith("OK")) {
             greyCam = null;
@@ -548,6 +567,8 @@ public class LightService extends Service implements LightImu.Listener, android.
     }
 
     void stopGreyCamera() {
+        visual.enabled = false;
+        visual.reset();
         if (greyCam != null) {
             greyCam.stop();
             greyCam = null;
@@ -1128,16 +1149,18 @@ public class LightService extends Service implements LightImu.Listener, android.
             recenterRequested = false;
             filter.recenter();
             anchorYaw = anchorPitch = 0f;
+            visual.reset();
         }
         filter.update(gx, gy, gz, ax, ay, az, dt);
         if (filter.consumeJustCalibrated()) {
             filter.recenter();
             anchorYaw = anchorPitch = 0f;
+            visual.reset();
             imuStatus = "보정 완료";
         }
 
         float ahead = predictMs / 1000f;
-        float headYaw = filter.yaw + filter.rateY * ahead;
+        float headYaw = filter.yaw - visual.offset + filter.rateY * ahead;
         float headPitch = filter.pitch + filter.rateX * ahead;
         float headRoll = filter.roll + filter.rateZ * ahead;
 
@@ -1197,7 +1220,8 @@ public class LightService extends Service implements LightImu.Listener, android.
                 + (glassCam != null ? String.format(Locale.US, "\n안경 카메라 %dx%d 프레임 %d",
                 glassCam.width(), glassCam.height(), glassCam.frameCount()) : "")
                 + (greyCam != null ? String.format(Locale.US, "\n흑백 카메라 %dx%d 프레임 %d",
-                greyCam.width(), greyCam.height(), greyCam.frameCount()) : "");
+                greyCam.width(), greyCam.height(), greyCam.frameCount()) : "")
+                + (visual.enabled ? "\n카메라 밀림 보정: " + visual.status : "");
         VirtualScreenView pp = phonePanel;
         if (pp != null) pp.setInfo(filter.isCalibrating() ? "보정 중... 고개를 가만히 두세요" : "");
     }
