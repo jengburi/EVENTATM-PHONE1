@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -16,10 +19,21 @@ jobs:
       # ubuntu-latest already includes the Android SDK (ANDROID_HOME)
       - name: Build debug APK
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
           chmod +x gradlew
           ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk LightView.apk
       - uses: actions/upload-artifact@v4
         with:
           name: LightView-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: LightView.apk
+      # Public download link (no login needed):
+      # https://github.com/<owner>/<repo>/releases/download/lightview-latest/LightView.apk
+      - name: Publish to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete lightview-latest --yes --cleanup-tag || true
+          gh release create lightview-latest LightView.apk \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "LightView test APK" \
+            --notes "XREAL Light sensor test app (step 1)"
