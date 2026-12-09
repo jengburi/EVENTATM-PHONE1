@@ -142,20 +142,64 @@ public class LightImu {
 
     /** Sends a command and waits for its ack (report starting with 0x02). Returns true on ack. */
     private boolean command(int cmd, int subcmd) {
+        return commandReply(cmd, subcmd) != null;
+    }
+
+    /** Sends a command and returns its reply (report starting with 0x02), or null. */
+    private byte[] commandReply(int cmd, int subcmd) {
         byte[] out = new byte[]{2, (byte) cmd, (byte) subcmd, 0, 0, 0, 0};
-        if (write(out) < 0) return false;
+        if (write(out) < 0) return null;
         byte[] buffer = new byte[readBufferSize()];
-        for (int i = 0; i < 64; i++) {
+        for (int i = 0; i < 256; i++) {
             int n = read(buffer);
-            if (n <= 0) return false;
-            if (buffer[0] == 2) return true;
+            if (n <= 0) return null;
+            if (buffer[0] == 2) return java.util.Arrays.copyOf(buffer, n);
         }
-        return false;
+        return null;
+    }
+
+    /** Factory calibration JSON stored in the glasses (null if it could not be read). */
+    volatile String configJson;
+    volatile String configStatus = "";
+
+    /** Reads the calibration text, as ar-drivers-rs does: cmd 0x14 starts, 0x15 returns chunks. */
+    private void readConfig() {
+        try {
+            command(0x19, 0x00); // stream off while reading
+            commandReply(0x14, 0x00);
+            java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
+            int chunks = 0;
+            for (int i = 0; i < 20000; i++) {
+                byte[] part = commandReply(0x15, 0x00);
+                if (part == null || part.length < 3 || part[0] != 2 || part[1] != 1) break;
+                int len = part[2] & 0xff;
+                if (3 + len > part.length) len = part.length - 3;
+                all.write(part, 3, len);
+                chunks++;
+            }
+            byte[] raw = all.toByteArray();
+            String text = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
+            int start = text.indexOf("\n\n{");
+            if (start >= 0) {
+                String json = text.substring(start + 2);
+                int end = json.indexOf("\n\n");
+                if (end > 0) json = json.substring(0, end);
+                configJson = json;
+                configStatus = "공장 측정값 읽음 (" + json.length() + "글자)";
+            } else {
+                configStatus = "공장 측정값 못 읽음 (" + raw.length + "바이트, 조각 " + chunks + "개)";
+            }
+        } catch (Exception e) {
+            configStatus = "공장 측정값 오류: " + e.getClass().getSimpleName();
+        }
     }
 
     private void readLoop() {
+        listener.onStatus("공장 측정값 읽는 중...");
+        readConfig();
+        listener.onStatus(configStatus);
         boolean ack = command(0x19, 0x01);
-        listener.onStatus(ack ? "센서 스트림 켜짐" : "센서 켜기 응답 없음, 그래도 읽어볼게요");
+        listener.onStatus(configStatus + " / " + (ack ? "센서 켜짐" : "센서 켜기 응답 없음, 그래도 읽어볼게요"));
         byte[] buffer = new byte[readBufferSize()];
         int failures = 0;
         while (running) {

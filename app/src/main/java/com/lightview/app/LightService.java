@@ -213,6 +213,85 @@ public class LightService extends Service implements LightImu.Listener, android.
         calibratePointer();
     }
 
+    // ----- diagnostics -----
+
+    /** Saves a file to Download/LightView. Returns a short description of where. */
+    String saveDownload(String name, String mime, byte[] bytes) {
+        try {
+            android.content.ContentValues v = new android.content.ContentValues();
+            v.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name);
+            v.put(android.provider.MediaStore.Downloads.MIME_TYPE, mime);
+            v.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "Download/LightView");
+            android.net.Uri uri = getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+            if (uri == null) return "저장 실패";
+            try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
+                os.write(bytes);
+            }
+            return "다운로드/LightView/" + name;
+        } catch (Exception e) {
+            return "저장 실패 " + e.getClass().getSimpleName();
+        }
+    }
+
+    private static String summarizeConfig(String json) {
+        try {
+            org.json.JSONObject o = new org.json.JSONObject(json);
+            StringBuilder sb = new StringBuilder();
+            java.util.Iterator<String> keys = o.keys();
+            sb.append("항목: ");
+            while (keys.hasNext()) sb.append(keys.next()).append(" ");
+            org.json.JSONObject slam = o.optJSONObject("SLAM_camera");
+            if (slam != null && slam.optJSONObject("device_1") != null) {
+                org.json.JSONObject d1 = slam.getJSONObject("device_1");
+                sb.append("\n흑백 카메라 해상도 ").append(d1.optJSONArray("resolution"))
+                        .append(" 초점 ").append(d1.optJSONArray("fc"));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "(측정값 형식을 못 읽음)";
+        }
+    }
+
+    /** Saves the last ~6 s of motion data and the latest raw camera frames to Download/LightView. */
+    String saveDiagnostics() {
+        String stamp = new java.text.SimpleDateFormat("MMdd_HHmmss", Locale.US).format(new java.util.Date());
+        StringBuilder csv = new StringBuilder("t_us,gx_dps,gy_dps,gz_dps,ax_g,ay_g,az_g\n");
+        synchronized (imuLog) {
+            int start = (imuLogPos - imuLogCount + LOG_N) % LOG_N;
+            for (int i = 0; i < imuLogCount; i++) {
+                int k = (start + i) % LOG_N;
+                float[] r = imuLog[k];
+                csv.append(imuLogT[k]);
+                for (float f : r) csv.append(',').append(f);
+                csv.append('\n');
+            }
+        }
+        StringBuilder out = new StringBuilder();
+        out.append(saveDownload("imu_" + stamp + ".csv", "text/csv",
+                csv.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        GlassesCamera gy = greyCam;
+        if (gy != null && gy.lastRaw() != null) {
+            out.append("\n").append(saveDownload("grey_" + stamp + "_" + gy.lastRawW() + "x" + gy.lastRawH() + ".raw",
+                    "application/octet-stream", gy.lastRaw()));
+            android.graphics.Bitmap b = gy.snapshot();
+            if (b != null) {
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bo);
+                out.append("\n").append(saveDownload("grey_" + stamp + ".png", "image/png", bo.toByteArray()));
+            }
+        } else {
+            out.append("\n(흑백 카메라가 꺼져 있어서 카메라 화면은 저장 안 함)");
+        }
+        if (imu != null && imu.configJson != null) {
+            out.append("\n").append(saveDownload("glasses_config_" + stamp + ".json", "application/json",
+                    imu.configJson.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } else if (imu != null) {
+            out.append("\n").append(imu.configStatus);
+        }
+        extraStatus = "진단 저장 완료:\n" + out;
+        return extraStatus;
+    }
+
     // ----- photo & AI -----
 
     /** Saves the current glasses-camera picture to the gallery. Returns its Uri or null. */
@@ -1015,8 +1094,26 @@ public class LightService extends Service implements LightImu.Listener, android.
         updateInfo(true);
     }
 
+    private static final int LOG_N = 6000; // ~6 s at 1 kHz
+    private final float[][] imuLog = new float[LOG_N][];
+    private final long[] imuLogT = new long[LOG_N];
+    private int imuLogPos, imuLogCount;
+    private boolean configSaved;
+
     @Override
     public void onSample(float gx, float gy, float gz, float ax, float ay, float az, long tsUs) {
+        synchronized (imuLog) {
+            imuLog[imuLogPos] = new float[]{gx, gy, gz, ax, ay, az};
+            imuLogT[imuLogPos] = tsUs;
+            imuLogPos = (imuLogPos + 1) % LOG_N;
+            if (imuLogCount < LOG_N) imuLogCount++;
+        }
+        if (!configSaved && imu != null && imu.configJson != null) {
+            configSaved = true;
+            String where = saveDownload("glasses_config.json", "application/json",
+                    imu.configJson.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            extraStatus = "공장 측정값 저장: " + where + "\n" + summarizeConfig(imu.configJson);
+        }
         if (recalibrateRequested) {
             recalibrateRequested = false;
             filter.startCalibration();

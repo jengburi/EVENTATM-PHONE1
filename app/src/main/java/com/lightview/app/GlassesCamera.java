@@ -118,7 +118,20 @@ public class GlassesCamera {
 
     /** Called from the native streaming thread. format: 1 = MJPEG, 2 = YUYV. */
     @SuppressWarnings("unused")
+    private volatile byte[] lastRaw;
+    private volatile int lastRawW, lastRawH;
+
+    /** The latest unprocessed frame bytes (for diagnostics). */
+    public byte[] lastRaw() { return lastRaw; }
+
+    public int lastRawW() { return lastRawW; }
+
+    public int lastRawH() { return lastRawH; }
+
     private void onFrame(byte[] data, int w, int h, int format) {
+        lastRaw = data;
+        lastRawW = w;
+        lastRawH = h;
         Bitmap target;
         synchronized (lock) {
             target = spare;
