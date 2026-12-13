@@ -73,8 +73,9 @@ public class Cam implements CameraSource {
                     @Override public void onCameraOpen(UsbDevice d) {
                         opened = true;
                         try {
-                            candidates = candidates();
-                            tryIdx = -1;
+                            if (reopenIdx >= 0 && candidates != null && reopenIdx < candidates.size()) { tryIdx = reopenIdx - 1; }
+                            else { candidates = candidates(); tryIdx = -1; }
+                            reopenIdx = -1;
                             if (surface != null) helper.addSurface(surface, false);
                             helper.setFrameCallback(frame -> {
                                 byte[] nv = new byte[frame.remaining()];
@@ -181,6 +182,14 @@ public class Cam implements CameraSource {
         return prm;
     }
     private int tryIdx;
+    /** 형식을 바꿀 때마다 웹캠을 닫았다가 새로 열어서 시도 (한 번 실패하면 같은 연결에서 계속 안 나오는 웹캠이 있음) */
+    private int reopenIdx = -1;
+
+    private UVCParam paramFor(Size s) {
+        UVCParam p = param();
+        try { p.setPreviewSize(s); } catch (Throwable ignored) { }
+        return p;
+    }
 
     /** 지원하는 화면 형식 중 잘 될 것부터 순서대로 (MJPEG 1280×720 → 1920×1080 → 640×480 → 무압축 작은 것) */
     private List<Size> candidates() {
@@ -193,12 +202,24 @@ public class Cam implements CameraSource {
             log.log(sb.toString());
             int[][] pref = quality == 2 ? new int[][]{{3840, 2160}, {2560, 1440}, {1920, 1080}, {1280, 720}, {640, 480}}
                     : quality == 1 ? new int[][]{{1920, 1080}, {1280, 720}, {2560, 1440}, {640, 480}}
-                    : new int[][]{{1280, 720}, {1920, 1080}, {1024, 768}, {800, 600}, {640, 480}, {640, 360}};
+                    : new int[][]{{1280, 720}, {800, 600}, {1920, 1080}, {1024, 768}, {640, 480}, {640, 360}};
             for (int[] p : pref) for (Size s : list) if (s.type == UVCCamera.UVC_VS_FRAME_MJPEG && s.width == p[0] && s.height == p[1]) out.add(s);
             int[][] yuv = {{640, 480}, {640, 360}, {1280, 720}};
             for (int[] p : yuv) for (Size s : list) if (s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED && s.width == p[0] && s.height == p[1]) out.add(s);
             for (Size s : list) if (!out.contains(s) && (s.type == UVCCamera.UVC_VS_FRAME_MJPEG || s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED) && (long) s.width * s.height <= (quality == 2 ? 3840L * 2160 : 1920L * 1080)) out.add(s);
         } catch (Throwable t) { log.log("형식 목록 실패: " + t.getMessage()); }
+        // 이 웹캠에서 지난번에 화면이 나온 형식(MJPEG)이 있으면 그것부터
+        try {
+            String ok = ctx == null ? "" : ctx.getSharedPreferences("aicam", 0).getString("camOkMjpeg", "");
+            if (!ok.isEmpty()) {
+                String[] k = ok.split("x");
+                int w = Integer.parseInt(k[0]), hh = Integer.parseInt(k[1]);
+                for (int i = 0; i < out.size(); i++) {
+                    Size s = out.get(i);
+                    if (s.type == UVCCamera.UVC_VS_FRAME_MJPEG && s.width == w && s.height == hh) { out.remove(i); out.add(0, s); break; }
+                }
+            }
+        } catch (Throwable ignored) { }
         // 한 방식당 최대 4개만 시도 (형식이 많은 웹캠도 너무 오래 기다리지 않게)
         return out.size() > 4 ? new java.util.ArrayList<>(out.subList(0, 4)) : out;
     }
@@ -220,8 +241,25 @@ public class Cam implements CameraSource {
         final int my = tryIdx;
         h.postDelayed(() -> {
             if (helper == null || !opened || tryIdx != my) return;
-            if (latest != null) { listener.onState("📷 웹캠 연결됨 " + dims[0] + "×" + dims[1], true); return; }
-            if (candidates != null && tryIdx + 1 < candidates.size()) { listener.onState("화면 형식 맞추는 중… (" + (tryIdx + 2) + "/" + candidates.size() + ")", false); nextFormat(); }
+            if (latest != null) {
+                try {
+                    Size ok = candidates != null && tryIdx >= 0 && tryIdx < candidates.size() ? candidates.get(tryIdx) : null;
+                    if (ok != null && ok.type == UVCCamera.UVC_VS_FRAME_MJPEG && ctx != null)
+                        ctx.getSharedPreferences("aicam", 0).edit().putString("camOkMjpeg", ok.width + "x" + ok.height).apply();
+                } catch (Throwable ignored) { }
+                listener.onState("📷 웹캠 연결됨 " + dims[0] + "×" + dims[1], true); return;
+            }
+            if (candidates != null && tryIdx + 1 < candidates.size()) {
+                listener.onState("화면 형식 맞추는 중… (" + (tryIdx + 2) + "/" + candidates.size() + ")", false);
+                // 같은 연결에서 형식만 바꾸지 않고, 웹캠을 닫았다가 그 형식으로 새로 연다
+                reopenIdx = tryIdx + 1;
+                final Size nx = candidates.get(reopenIdx);
+                try { helper.stopPreview(); helper.closeCamera(); } catch (Throwable ignored) { }
+                h.postDelayed(() -> {
+                    if (helper == null) return;
+                    try { helper.openCamera(paramFor(nx)); } catch (Throwable t) { log.log("다시 열기 실패: " + t.getMessage()); }
+                }, 800);
+            }
             else if (round == 0 && ctx != null && dev != null && UsbDirect.hasBulkVideo(dev)) {
                 log.log("이 웹캠은 영상을 bulk(대량 전송) 방식으로 보내요 → 직접 연결 방식으로 바꿔서 받아 볼게요");
                 listener.onState("직접 연결 방식으로 바꾸는 중…", false);
