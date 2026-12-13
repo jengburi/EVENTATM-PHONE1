@@ -227,18 +227,6 @@ public class Cam implements CameraSource {
         pick.addAll(yv.subList(0, Math.min(2, yv.size())));
         // 대역폭 고정(3번째 방식)에서는 작은 것부터
         if (round >= 2) pick.sort((a1, b1) -> Integer.compare(a1.width * a1.height, b1.width * b1.height));
-        // 이 웹캠에서 지난번에 화면이 나온 형식이 있으면 그것부터 (다음부터는 바로 연결)
-        try {
-            String ok = ctx == null ? "" : ctx.getSharedPreferences("aicam", 0).getString("camOk", "");
-            if (!ok.isEmpty()) {
-                String[] k = ok.split(",");
-                for (Size s : list0) if (s.type == Integer.parseInt(k[0]) && s.width == Integer.parseInt(k[1]) && s.height == Integer.parseInt(k[2])) {
-                    pick.removeIf(x -> x.type == s.type && x.width == s.width && x.height == s.height);
-                    pick.add(0, s);
-                    break;
-                }
-            }
-        } catch (Throwable ignored) { }
         return pick;
     }
 
@@ -266,6 +254,8 @@ public class Cam implements CameraSource {
                 if (ok != null && ctx != null) try {
                     ctx.getSharedPreferences("aicam", 0).edit().putString("camOk", ok.type + "," + ok.width + "," + ok.height).apply();
                 } catch (Throwable ignored) { }
+                if (ok != null && ok.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED && tryIdx > 0)
+                    log.log("⚠ 압축(MJPEG) 화면이 안 와서 작은 무압축 화면으로 연결했어요. 예전엔 고화질이 됐다면 USB가 느린 속도로 잡힌 거예요 → 웹캠·젠더를 끝까지 꽉 꽂고 다시 꽂아 보세요");
                 listener.onState("📷 웹캠 연결됨 " + dims[0] + "×" + dims[1], true); return;
             }
             if (candidates != null && tryIdx + 1 < candidates.size()) { listener.onState("화면 형식 맞추는 중… (" + (tryIdx + 2) + "/" + candidates.size() + ")", false); nextFormat(); }
