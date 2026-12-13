@@ -181,31 +181,12 @@ public class Cam implements CameraSource {
         return prm;
     }
     private int tryIdx;
-    private volatile Size curSize;
-    private List<Size> list0 = new java.util.ArrayList<>();
-
-    /** 무압축(YUV)은 양이 많아서 USB 에서 조각이 빠지면 화면이 줄무늬로 깨짐 → 1초에 보내는 장수를 낮춤 (10장 근처) */
-    private Size lowFps(Size s) {
-        try {
-            List<Integer> fl = s.fpsList;
-            if (fl == null || fl.isEmpty()) return s;
-            int best = -1;
-            for (int f : fl) if (f >= 5 && f <= 15 && (best < 0 || Math.abs(f - 10) < Math.abs(best - 10))) best = f;
-            if (best < 0) for (int f : fl) if (f > 0 && (best < 0 || f < best)) best = f;
-            if (best <= 0) return s;
-            Size c = s.clone();
-            c.fps = best;
-            return c;
-        } catch (Throwable t) { return s; }
-    }
 
     /** 지원하는 화면 형식 중 잘 될 것부터 순서대로 (MJPEG 1280×720 → 1920×1080 → 640×480 → 무압축 작은 것) */
     private List<Size> candidates() {
         List<Size> out = new java.util.ArrayList<>();
-        list0 = new java.util.ArrayList<>();
         try {
             List<Size> list = helper.getSupportedSizeList();
-            if (list != null) list0 = list;
             if (list == null) return out;
             StringBuilder sb = new StringBuilder("웹캠이 지원하는 형식: ");
             for (Size s : list) sb.append(s.width).append('x').append(s.height).append(s.type == UVCCamera.UVC_VS_FRAME_MJPEG ? "(MJPEG) " : s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED ? "(YUV) " : "(" + s.type + ") ");
@@ -218,16 +199,8 @@ public class Cam implements CameraSource {
             for (int[] p : yuv) for (Size s : list) if (s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED && s.width == p[0] && s.height == p[1]) out.add(s);
             for (Size s : list) if (!out.contains(s) && (s.type == UVCCamera.UVC_VS_FRAME_MJPEG || s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED) && (long) s.width * s.height <= (quality == 2 ? 3840L * 2160 : 1920L * 1080)) out.add(s);
         } catch (Throwable t) { log.log("형식 목록 실패: " + t.getMessage()); }
-        // 한 방식당 MJPEG 3개 + 무압축(YUV) 작은 것 2개까지 (MJPEG 이 안 되는 웹캠도 YUV 로는 나오는 경우가 많음)
-        List<Size> mj = new java.util.ArrayList<>(), yv = new java.util.ArrayList<>();
-        for (Size s : out) (s.type == UVCCamera.UVC_VS_FRAME_MJPEG ? mj : yv).add(s);
-        // 작은 무압축(YUV)을 앞쪽으로 (640×480 · 800×600 · 640×360)
-        yv.sort((a1, b1) -> Integer.compare(a1.width * a1.height, b1.width * b1.height));
-        List<Size> pick = new java.util.ArrayList<>(mj.subList(0, Math.min(3, mj.size())));
-        pick.addAll(yv.subList(0, Math.min(2, yv.size())));
-        // 대역폭 고정(3번째 방식)에서는 작은 것부터
-        if (round >= 2) pick.sort((a1, b1) -> Integer.compare(a1.width * a1.height, b1.width * b1.height));
-        return pick;
+        // 한 방식당 최대 4개만 시도 (형식이 많은 웹캠도 너무 오래 기다리지 않게)
+        return out.size() > 4 ? new java.util.ArrayList<>(out.subList(0, 4)) : out;
     }
 
     /** 다음 형식으로 바꿔서 시작하고, 3초 안에 화면이 안 오면 또 다음 형식 */
@@ -237,10 +210,8 @@ public class Cam implements CameraSource {
         try { helper.stopPreview(); } catch (Throwable ignored) { }
         if (candidates != null && tryIdx < candidates.size()) {
             Size s = candidates.get(tryIdx);
-            if (s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED) s = lowFps(s);
             try { helper.setPreviewSize(s); dims[0] = s.width; dims[1] = s.height; } catch (Throwable t) { log.log("형식 바꾸기 실패: " + t.getMessage()); }
-            curSize = s;
-            log.log("화면 형식 시도 " + (tryIdx + 1) + ": " + s.width + "×" + s.height + (s.type == UVCCamera.UVC_VS_FRAME_MJPEG ? " MJPEG" : " YUV") + (s.fps > 0 ? " " + s.fps + "fps" : ""));
+            log.log("화면 형식 시도 " + (tryIdx + 1) + ": " + s.width + "×" + s.height + (s.type == UVCCamera.UVC_VS_FRAME_MJPEG ? " MJPEG" : " YUV"));
         } else if (tryIdx > 0) {
             listener.onState("웹캠 화면이 안 나와요. 웹캠 모드/설정을 확인해 주세요", false);
             return;
@@ -249,15 +220,7 @@ public class Cam implements CameraSource {
         final int my = tryIdx;
         h.postDelayed(() -> {
             if (helper == null || !opened || tryIdx != my) return;
-            if (latest != null) {
-                Size ok = curSize;
-                if (ok != null && ctx != null) try {
-                    ctx.getSharedPreferences("aicam", 0).edit().putString("camOk", ok.type + "," + ok.width + "," + ok.height).apply();
-                } catch (Throwable ignored) { }
-                if (ok != null && ok.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED && tryIdx > 0)
-                    log.log("⚠ 압축(MJPEG) 화면이 안 와서 작은 무압축 화면으로 연결했어요. 예전엔 고화질이 됐다면 USB가 느린 속도로 잡힌 거예요 → 웹캠·젠더를 끝까지 꽉 꽂고 다시 꽂아 보세요");
-                listener.onState("📷 웹캠 연결됨 " + dims[0] + "×" + dims[1], true); return;
-            }
+            if (latest != null) { listener.onState("📷 웹캠 연결됨 " + dims[0] + "×" + dims[1], true); return; }
             if (candidates != null && tryIdx + 1 < candidates.size()) { listener.onState("화면 형식 맞추는 중… (" + (tryIdx + 2) + "/" + candidates.size() + ")", false); nextFormat(); }
             else if (round == 0 && ctx != null && dev != null && UsbDirect.hasBulkVideo(dev)) {
                 log.log("이 웹캠은 영상을 bulk(대량 전송) 방식으로 보내요 → 직접 연결 방식으로 바꿔서 받아 볼게요");
