@@ -105,6 +105,24 @@ public class Cam implements CameraSource {
     /** 화질: 0 = 빠름(720p), 1 = 고화질(1080p), 2 = 최고(4K, 지원 시) — 바꾸면 다시 시작해야 적용 */
     public volatile int quality = 0;
     public void setQuality(int q) { quality = q; }
+    /** 직접 고른 해상도 (0 = 자동) 와 1초 장수 (0 = 자동). 고르면 다른 형식은 시도하지 않고 이것만 연다 */
+    public volatile int fixW, fixH, fixFps;
+    public void setFixed(int w, int h, int fps) { fixW = w; fixH = h; fixFps = fps; }
+
+    /** 고른 FPS 에 맞춰 (웹캠이 지원하는 것 중 가장 가까운, 넘지 않는 값) */
+    private Size withFps(Size s) {
+        if (fixFps <= 0 || s == null) return s;
+        try {
+            List<Integer> fl = s.fpsList;
+            int best = -1;
+            if (fl != null) for (int f : fl) if (f > 0 && f <= fixFps && f > best) best = f;
+            if (best < 0 && fl != null) for (int f : fl) if (f > 0 && (best < 0 || f < best)) best = f;
+            if (best <= 0) best = fixFps;
+            Size c = s.clone();
+            c.fps = best;
+            return c;
+        } catch (Throwable t) { return s; }
+    }
     public int width() { UsbDirect d = direct; return d != null && d.w > 0 ? d.w : dims[0]; }
     public int height() { UsbDirect d = direct; return d != null && d.h > 0 ? d.h : dims[1]; }
 
@@ -200,6 +218,15 @@ public class Cam implements CameraSource {
             StringBuilder sb = new StringBuilder("웹캠이 지원하는 형식: ");
             for (Size s : list) sb.append(s.width).append('x').append(s.height).append(s.type == UVCCamera.UVC_VS_FRAME_MJPEG ? "(MJPEG) " : s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED ? "(YUV) " : "(" + s.type + ") ");
             log.log(sb.toString());
+            if (fixW > 0) {
+                for (Size s : list) if (s.type == UVCCamera.UVC_VS_FRAME_MJPEG && s.width == fixW && s.height == fixH) out.add(s);
+                if (out.isEmpty()) for (Size s : list) if (s.width == fixW && s.height == fixH) out.add(s);
+                if (!out.isEmpty()) {
+                    log.log("직접 고른 해상도로만 열어요: " + fixW + "×" + fixH + (fixFps > 0 ? " · " + fixFps + "fps" : ""));
+                    return new java.util.ArrayList<>(out.subList(0, 1));
+                }
+                log.log("이 웹캠에는 " + fixW + "×" + fixH + " 이 없어요 → 자동으로 고를게요");
+            }
             int[][] pref = quality == 2 ? new int[][]{{3840, 2160}, {2560, 1440}, {1920, 1080}, {1280, 720}, {640, 480}}
                     : quality == 1 ? new int[][]{{1920, 1080}, {1280, 720}, {2560, 1440}, {640, 480}}
                     : new int[][]{{1280, 720}, {800, 600}, {1920, 1080}, {1024, 768}, {640, 480}, {640, 360}};
@@ -210,7 +237,7 @@ public class Cam implements CameraSource {
         } catch (Throwable t) { log.log("형식 목록 실패: " + t.getMessage()); }
         // 이 웹캠에서 지난번에 화면이 나온 형식(MJPEG)이 있으면 그것부터
         try {
-            String ok = ctx == null ? "" : ctx.getSharedPreferences("aicam", 0).getString("camOkMjpeg", "");
+            String ok = ctx == null || fixW > 0 ? "" : ctx.getSharedPreferences("aicam", 0).getString("camOkMjpeg", "");
             if (!ok.isEmpty()) {
                 String[] k = ok.split("x");
                 int w = Integer.parseInt(k[0]), hh = Integer.parseInt(k[1]);
@@ -230,9 +257,9 @@ public class Cam implements CameraSource {
         tryIdx++;
         try { helper.stopPreview(); } catch (Throwable ignored) { }
         if (candidates != null && tryIdx < candidates.size()) {
-            Size s = candidates.get(tryIdx);
+            Size s = withFps(candidates.get(tryIdx));
             try { helper.setPreviewSize(s); dims[0] = s.width; dims[1] = s.height; } catch (Throwable t) { log.log("형식 바꾸기 실패: " + t.getMessage()); }
-            log.log("화면 형식 시도 " + (tryIdx + 1) + ": " + s.width + "×" + s.height + (s.type == UVCCamera.UVC_VS_FRAME_MJPEG ? " MJPEG" : " YUV"));
+            log.log("화면 형식 시도 " + (tryIdx + 1) + ": " + s.width + "×" + s.height + (s.type == UVCCamera.UVC_VS_FRAME_MJPEG ? " MJPEG" : " YUV") + (s.fps > 0 ? " " + s.fps + "fps" : ""));
         } else if (tryIdx > 0) {
             listener.onState("웹캠 화면이 안 나와요. 웹캠 모드/설정을 확인해 주세요", false);
             return;
@@ -253,7 +280,7 @@ public class Cam implements CameraSource {
                 listener.onState("화면 형식 맞추는 중… (" + (tryIdx + 2) + "/" + candidates.size() + ")", false);
                 // 같은 연결에서 형식만 바꾸지 않고, 웹캠을 닫았다가 그 형식으로 새로 연다
                 reopenIdx = tryIdx + 1;
-                final Size nx = candidates.get(reopenIdx);
+                final Size nx = withFps(candidates.get(reopenIdx));
                 try { helper.stopPreview(); helper.closeCamera(); } catch (Throwable ignored) { }
                 h.postDelayed(() -> {
                     if (helper == null) return;
@@ -296,7 +323,7 @@ public class Cam implements CameraSource {
             try { x.stabOn = ctx.getSharedPreferences("aicam", 0).getBoolean("stab", true); } catch (Throwable ignored) { }
             x.setSurface(surface);
             direct = x;
-            int[] want = quality == 2 ? new int[]{3840, 2160} : quality == 1 ? new int[]{1920, 1080} : new int[]{1280, 720};
+            int[] want = fixW > 0 ? new int[]{fixW, fixH} : quality == 2 ? new int[]{3840, 2160} : quality == 1 ? new int[]{1920, 1080} : new int[]{1280, 720};
             x.start(want[0], want[1]);
         }, 1000);
     }

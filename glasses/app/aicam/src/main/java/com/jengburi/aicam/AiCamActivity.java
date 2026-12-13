@@ -665,6 +665,10 @@ public class AiCamActivity extends Activity {
         cc.addView(label("USB 웹캠 화질"));
         String[] qs = {"빠름 720p", "고화질 1080p", "최고 4K"};
         chips(cc, qs, 3, prefs.getInt("quality", 0), i -> { prefs.edit().putInt("quality", i).apply(); switchCam(prefs.getInt("camSrc", 0)); toast("화질을 바꿨어요. 화면이 다시 켜질 때까지 잠깐 기다려 주세요"); });
+        cc.addView(label("USB 웹캠 해상도 직접 고르기 (화면이 꼬이면 낮춰 보세요)"));
+        chips(cc, RES_NAMES, 3, prefs.getInt("camRes", 0), i -> { prefs.edit().putInt("camRes", i).apply(); if (prefs.getInt("camSrc", 0) == 0) switchCam(0); toast(i == 0 ? "해상도를 자동으로 골라요" : RES_NAMES[i] + " 로만 열어요"); });
+        cc.addView(label("USB 웹캠 FPS (1초 장수 · 낮추면 더 안정적)"));
+        chips(cc, FPS_NAMES, 4, prefs.getInt("camFps", 0), i -> { prefs.edit().putInt("camFps", i).apply(); if (prefs.getInt("camSrc", 0) == 0) switchCam(0); toast(i == 0 ? "FPS 를 자동으로 골라요" : FPS_NAMES[i] + " 로 열어요"); });
         cc.addView(label("폰 카메라 녹화 (갤럭시는 4K를 30프레임까지만 허락해요)"));
         String[] rm = {"4K 30", "1080p 60", "4K 60 (실험)"};
         chips(cc, rm, 3, prefs.getInt("recMode", 0), i -> { prefs.edit().putInt("recMode", i).apply(); if (prefs.getInt("camSrc", 0) == 1 || prefs.getInt("camSrc", 0) == 2) switchCam(prefs.getInt("camSrc", 0)); });
@@ -2245,10 +2249,20 @@ public class AiCamActivity extends Activity {
         return "📝 오늘 기록 (" + new SimpleDateFormat("M월 d일", Locale.KOREA).format(new Date()) + ", " + mins + "분)\n" + a;
     }
 
+    static final String[] RES_NAMES = {"자동", "2560×1440", "1920×1080", "1280×720", "800×600", "640×480"};
+    static final int[][] RES_WH = {{0, 0}, {2560, 1440}, {1920, 1080}, {1280, 720}, {800, 600}, {640, 480}};
+    static final String[] FPS_NAMES = {"자동", "30", "20", "15"};
+    static final int[] FPS_VAL = {0, 30, 20, 15};
+
     private CameraSource makeCam(int src) {
         Cam.Listener l = (s, ok) -> runOnUiThread(() -> { status.setText(noEmoji(s)); status.setTextColor(ok ? GREEN : SUB); status.setBackground(round(ok ? 0xFFDDF5E8 : CARD, 16)); });
         CameraSource c = src == 0 ? new Cam(this, this::log, l) : src == 3 ? new PhoneCam(this, false, true, this::log, l) : new PhoneCam(this, src == 2, this::log, l);
         c.setQuality(prefs.getInt("quality", 0));
+        if (c instanceof Cam) {
+            int ri = prefs.getInt("camRes", 0), fi = prefs.getInt("camFps", 0);
+            int[] r = RES_WH[Math.max(0, Math.min(ri, RES_WH.length - 1))];
+            ((Cam) c).setFixed(r[0], r[1], FPS_VAL[Math.max(0, Math.min(fi, FPS_VAL.length - 1))]);
+        }
         if (c instanceof PhoneCam) { ((PhoneCam) c).recMode = prefs.getInt("recMode", 0); ((PhoneCam) c).stab = prefs.getBoolean("stab", true); }
         return c;
     }
