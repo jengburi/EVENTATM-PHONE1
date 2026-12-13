@@ -199,8 +199,14 @@ public class Cam implements CameraSource {
             for (int[] p : yuv) for (Size s : list) if (s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED && s.width == p[0] && s.height == p[1]) out.add(s);
             for (Size s : list) if (!out.contains(s) && (s.type == UVCCamera.UVC_VS_FRAME_MJPEG || s.type == UVCCamera.UVC_VS_FRAME_UNCOMPRESSED) && (long) s.width * s.height <= (quality == 2 ? 3840L * 2160 : 1920L * 1080)) out.add(s);
         } catch (Throwable t) { log.log("형식 목록 실패: " + t.getMessage()); }
-        // 한 방식당 최대 4개만 시도 (형식이 많은 웹캠도 너무 오래 기다리지 않게)
-        return out.size() > 4 ? new java.util.ArrayList<>(out.subList(0, 4)) : out;
+        // 한 방식당 MJPEG 3개 + 무압축(YUV) 작은 것 2개까지 (MJPEG 이 안 되는 웹캠도 YUV 로는 나오는 경우가 많음)
+        List<Size> mj = new java.util.ArrayList<>(), yv = new java.util.ArrayList<>();
+        for (Size s : out) (s.type == UVCCamera.UVC_VS_FRAME_MJPEG ? mj : yv).add(s);
+        List<Size> pick = new java.util.ArrayList<>(mj.subList(0, Math.min(3, mj.size())));
+        pick.addAll(yv.subList(0, Math.min(2, yv.size())));
+        // 대역폭 고정(3번째 방식)에서는 작은 것부터
+        if (round >= 2) pick.sort((a1, b1) -> Integer.compare(a1.width * a1.height, b1.width * b1.height));
+        return pick;
     }
 
     /** 다음 형식으로 바꿔서 시작하고, 3초 안에 화면이 안 오면 또 다음 형식 */
