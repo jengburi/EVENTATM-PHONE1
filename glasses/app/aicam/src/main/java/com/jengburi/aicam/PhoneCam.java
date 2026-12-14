@@ -95,6 +95,16 @@ public class PhoneCam implements CameraSource {
     private int[] awbList = {};
     private volatile int aeComp = 0, awbIdx = -1, zoomPct = 0;
     private volatile CaptureRequest.Builder curB;
+    private volatile android.graphics.RectF cropDisp; // 🎯 자동 프레이밍 (화면 기준 0~1)
+
+    @Override public boolean setCrop(android.graphics.RectF r) {
+        if (front || external || sensorRot != 90 || active == null) return false;
+        cropDisp = r;
+        reapply();
+        return true;
+    }
+
+    @Override public boolean snapshotCropped() { return true; }
     static final int[] AWB_ORDER = {CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT, CameraMetadata.CONTROL_AWB_MODE_FLUORESCENT,
             CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT, CameraMetadata.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT, CameraMetadata.CONTROL_AWB_MODE_SHADE};
 
@@ -126,6 +136,15 @@ public class PhoneCam implements CameraSource {
         if (aeRange != null) b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, Math.max(aeRange.getLower(), Math.min(aeRange.getUpper(), aeComp)));
         if (awbIdx >= 0 && awbIdx < awbList.length) b.set(CaptureRequest.CONTROL_AWB_MODE, awbList[awbIdx]);
         else b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO);
+        android.graphics.RectF cr = cropDisp;
+        if (cr != null && active != null) {
+            // 화면(세로로 돌린 것) 기준 → 센서 기준 (뒤 카메라 90도)
+            float sl = cr.top, st = 1f - cr.right, sr = cr.bottom, sb = 1f - cr.left;
+            if (zoomRange != null && Build.VERSION.SDK_INT >= 30) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, 1f);
+            b.set(CaptureRequest.SCALER_CROP_REGION, new android.graphics.Rect(active.left + Math.round(sl * active.width()), active.top + Math.round(st * active.height()),
+                    active.left + Math.round(sr * active.width()), active.top + Math.round(sb * active.height())));
+            return;
+        }
         float z = zoomRatio();
         if (zoomRange != null && Build.VERSION.SDK_INT >= 30) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, Math.max(zoomRange.getLower(), z));
         else if (active != null && maxDigital > 1f) {

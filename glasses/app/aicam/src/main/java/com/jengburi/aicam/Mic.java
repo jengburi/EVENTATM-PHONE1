@@ -15,10 +15,14 @@ import java.nio.ByteOrder;
 public class Mic {
     static final int RATE = 16000;
     public static volatile boolean cancel;
+    private static volatile int active;
+    /** 지금 녹음 중인지 (음성 명령이 마이크를 비켜 주려고) */
+    public static boolean busy() { return active > 0; }
 
     @SuppressLint("MissingPermission")
     public static byte[] record(int waitSec, int maxSec, LogSink log) {
         AudioRecord rec = null;
+        active++;
         try {
             int min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
             rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
@@ -61,6 +65,7 @@ public class Mic {
             log.log("녹음 실패: " + e.getMessage());
             return null;
         } finally {
+            active--;
             if (rec != null) { try { rec.stop(); } catch (Exception ignored) { } rec.release(); }
         }
     }

@@ -30,4 +30,10 @@ public interface CameraSource {
     default void ctlSet(String k, int pct) { }
     /** 자동/기본값으로 되돌리기 */
     default void ctlAuto(String k) { }
+
+    // ---- 🎯 자동 프레이밍: 화면의 일부(0~1 비율)만 크게 보여 주고 녹화. null = 전체 ----
+    /** 지원하면 true */
+    default boolean setCrop(android.graphics.RectF r) { return false; }
+    /** AI용 사진이 이미 잘린 화면인지 (폰 카메라는 잘린 화면이 들어옴) */
+    default boolean snapshotCropped() { return false; }
 }

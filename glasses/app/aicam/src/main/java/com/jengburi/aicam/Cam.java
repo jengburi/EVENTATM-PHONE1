@@ -106,6 +106,13 @@ public class Cam implements CameraSource {
     public volatile int quality = 0;
     public void setQuality(int q) { quality = q; }
 
+    @Override public boolean setCrop(android.graphics.RectF r) {
+        UsbDirect d = direct;
+        if (d == null) return false;
+        d.crop = r;
+        return true;
+    }
+
     // ---- 화면 조절: 직접 연결이면 UsbDirect, 아니면 UVC 라이브러리 ----
     private com.serenegiant.usb.UVCControl uvc() {
         try { CameraHelper hh = helper; return hh == null ? null : hh.getUVCControl(); } catch (Throwable e) { return null; }

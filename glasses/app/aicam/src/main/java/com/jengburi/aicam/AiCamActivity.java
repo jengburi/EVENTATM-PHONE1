@@ -382,7 +382,7 @@ public class AiCamActivity extends Activity {
         cam.stop();
     }
 
-    @Override protected void onDestroy() { BgService.stop(this); bgOn = false; if (tts != null) tts.shutdown(); super.onDestroy(); }
+    @Override protected void onDestroy() { zebraOn = false; framing = false; gestureOn = false; promptOn = false; voiceOn = false; if (vcRec != null) { try { vcRec.destroy(); } catch (Exception ignored) { } } BgService.stop(this); bgOn = false; if (tts != null) tts.shutdown(); super.onDestroy(); }
 
     // ---------- 화면 꺼도 계속 (알림 서비스) ----------
     private boolean bgOn;
@@ -463,6 +463,35 @@ public class AiCamActivity extends Activity {
         };
         gridView.setVisibility(prefs.getBoolean("grid", false) ? View.VISIBLE : View.GONE);
         pv.addView(gridView, new FrameLayout.LayoutParams(-1, -1));
+        zebraView = new View(this) {
+            final android.graphics.Paint zp = new android.graphics.Paint();
+            { zp.setColor(0xCCFF3B30); zp.setStrokeWidth(dp(2)); }
+            @Override protected void onDraw(android.graphics.Canvas c) {
+                boolean[] cells = zebraCells;
+                if (cells == null) return;
+                float cw = getWidth() / (float) ZC, ch = getHeight() / (float) ZR;
+                for (int y = 0; y < ZR; y++) for (int x = 0; x < ZC; x++) {
+                    if (!cells[y * ZC + x]) continue;
+                    float l = x * cw, t = y * ch;
+                    c.save(); c.clipRect(l, t, l + cw, t + ch);
+                    for (float d = -ch; d < cw; d += dp(6)) c.drawLine(l + d, t + ch, l + d + ch, t, zp);
+                    c.restore();
+                }
+            }
+        };
+        zebraView.setVisibility(View.GONE);
+        pv.addView(zebraView, new FrameLayout.LayoutParams(-1, -1));
+        promptScroll = new ScrollView(this);
+        promptScroll.setVerticalScrollBarEnabled(false);
+        promptScroll.setBackgroundColor(0x99000000);
+        promptText = text("", 20, 0xFFFFFFFF, true);
+        promptText.setGravity(Gravity.CENTER_HORIZONTAL);
+        promptText.setLineSpacing(dp(4), 1f);
+        promptScroll.addView(promptText);
+        promptScroll.setVisibility(View.GONE);
+        promptScroll.setOnClickListener(v -> promptPaused = !promptPaused);
+        promptText.setOnClickListener(v -> promptPaused = !promptPaused);
+        pv.addView(promptScroll, new FrameLayout.LayoutParams(-1, -1));
         liveBadge = text("LIVE", 11, 0xFFFFFFFF, true);
         liveBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
         liveBadge.setBackground(round(0xFFE5484D, 12));
@@ -530,12 +559,31 @@ public class AiCamActivity extends Activity {
             cm.setPrimaryClip(android.content.ClipData.newPlainText("AI 캠", answer.getText()));
             toast("복사했어요");
         });
-        chip(sm, "palette", "화면 조절").setOnClickListener(v -> toggleCtl());
-        chip(sm, "grid", "격자선").setOnClickListener(v -> {
+        // 🎬 촬영 도구 (DJI 앱처럼)
+        LinearLayout tb = card(col);
+        tb.addView(text("촬영 도구", 15, TXT, true));
+        LinearLayout tr1 = row(tb), tr2 = row(tb), tr3 = row(tb);
+        toolBtn(tr1, "🎛 화면 조절", false).setOnClickListener(v -> toggleCtl());
+        TextView gridBtn = toolBtn(tr1, "⊞ 격자선", prefs.getBoolean("grid", false));
+        gridBtn.setOnClickListener(v -> {
             boolean on = !prefs.getBoolean("grid", false);
             prefs.edit().putBoolean("grid", on).apply();
             gridView.setVisibility(on ? View.VISIBLE : View.GONE);
+            paintTool(gridBtn, on);
         });
+        zebraBtn = toolBtn(tr1, "⚠️ 노출 경고", false);
+        zebraBtn.setOnClickListener(v -> toggleZebra());
+        tlBtn = toolBtn(tr2, "⏱ 타임랩스", false);
+        tlBtn.setOnClickListener(v -> toggleTimeLapse());
+        frameBtn = toolBtn(tr2, "🎯 자동 프레이밍", false);
+        frameBtn.setOnClickListener(v -> toggleFraming());
+        promptBtn = toolBtn(tr2, "📝 프롬프터", false);
+        promptBtn.setOnClickListener(v -> prompterDialog());
+        gestBtn = toolBtn(tr3, "✋ 손 제스처", false);
+        gestBtn.setOnClickListener(v -> toggleGesture());
+        voiceBtn = toolBtn(tr3, "🗣 음성 명령", false);
+        voiceBtn.setOnClickListener(v -> toggleVoiceCmd());
+        toolBtn(tr3, "❓ 사용법", false).setOnClickListener(v -> toolsHelp());
         ctlBox = card(col);
         ctlBox.setVisibility(View.GONE);
 
@@ -1639,6 +1687,7 @@ public class AiCamActivity extends Activity {
     private void run(String name, Job job) {
         if (liveOn()) { toast("라이브 중이에요. 그냥 말로 물어보세요 (끝내려면 라이브 버튼)"); return; }
         if (busy) { toast("잠깐만요, 생각 중이에요"); return; }
+        pauseVoice();
         saveKey();
         if (key().isEmpty()) { toast("먼저 설정에서 Gemini API 키를 넣어 주세요"); return; }
         busy = true;
@@ -2180,6 +2229,7 @@ public class AiCamActivity extends Activity {
     }
 
     private void toggleLive() {
+        pauseVoice();
         saveKey();
         if (key().isEmpty()) { toast("먼저 API 키를 넣어 주세요"); return; }
         if (live != null && live.running) { live.running = false; liveLabel.setText("라이브 대화"); return; }
@@ -2334,6 +2384,483 @@ public class AiCamActivity extends Activity {
         }
         if (c instanceof PhoneCam) { ((PhoneCam) c).recMode = prefs.getInt("recMode", 0); ((PhoneCam) c).stab = prefs.getBoolean("stab", true); }
         return c;
+    }
+
+    // ============================== 🎬 촬영 도구 ==============================
+    private TextView zebraBtn, tlBtn, frameBtn, promptBtn, gestBtn, voiceBtn;
+
+    private TextView toolBtn(LinearLayout row, String s, boolean on) {
+        TextView t = text(s, 13, TXT, true);
+        t.setGravity(Gravity.CENTER);
+        t.setMinHeight(dp(46));
+        t.setPadding(dp(4), dp(10), dp(4), dp(10));
+        t.setMaxLines(2);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1f);
+        lp.setMargins(dp(4), dp(6), dp(4), 0);
+        row.addView(t, lp);
+        paintTool(t, on);
+        return t;
+    }
+
+    private void paintTool(TextView t, boolean on) {
+        GradientDrawable g = round(on ? 0x2EF2B531 : CARD2, 14);
+        if (on) g.setStroke(dp(1), ACC);
+        t.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE), g, null));
+        t.setTextColor(on ? ACC : TXT);
+    }
+
+    private void toolsHelp() {
+        new android.app.AlertDialog.Builder(this).setTitle("촬영 도구 사용법")
+                .setMessage("🎛 화면 조절: 밝기·대비·색온도·줌을 밀어서 바꿔요.\n\n"
+                        + "⊞ 격자선: 3분할 선 (녹화엔 안 찍혀요).\n\n"
+                        + "⚠️ 노출 경고: 하얗게 날아간 곳을 빨간 줄무늬로 표시해요. 줄무늬가 보이면 화면 조절에서 밝기를 내리세요.\n\n"
+                        + "⏱ 타임랩스: 몇 초에 한 장씩 모았다가 끝내면 빠른 영상으로 만들어 갤러리(Movies/AI캠)에 저장해요. 드라이브 자동 업로드가 켜져 있으면 드라이브에도 올라가요.\n\n"
+                        + "🎯 자동 프레이밍: 사람 얼굴을 찾아 화면을 확대·이동해서 가운데에 두고, 녹화에도 그대로 담겨요. '🔌 USB 웹캠'(직접 연결)과 폰 뒤 카메라에서 돼요. 얼굴이 안 보이면 천천히 전체 화면으로 돌아가요.\n\n"
+                        + "📝 프롬프터: 대본을 카메라 화면 위나 전체 화면에 천천히 흘려 보여 줘요. 누르면 잠깐 멈춰요.\n\n"
+                        + "✋ 손 제스처 (AI가 3초마다 봐요 · 키 사용량 조금):\n  ✋ 손바닥 = 녹화 시작\n  ✊ 주먹 = 녹화 끝\n  ✌️ 브이 = 사진\n  👍 엄지 = 타임랩스 시작/끝\n\n"
+                        + "🗣 음성 명령 (휴대폰 음성 인식):\n  \"사진 찍어\" · \"녹화 시작\" · \"녹화 끝\"\n  \"줌 인 / 줌 아웃\" · \"밝게 / 어둡게\"\n  \"타임랩스 시작 / 끝\" · \"프롬프터 시작 / 멈춰\"\n  AI에게 물어보기·라이브 중엔 잠깐 쉬어요. 폰에 따라 들을 때마다 '띵' 소리가 날 수 있어요.")
+                .setPositiveButton("확인", null).show();
+    }
+
+    // ---------- ⚠️ 노출 경고 (제브라) ----------
+    static final int ZC = 32, ZR = 18;
+    private View zebraView;
+    private volatile boolean[] zebraCells;
+    private volatile boolean zebraOn;
+
+    private void toggleZebra() {
+        zebraOn = !zebraOn;
+        paintTool(zebraBtn, zebraOn);
+        zebraView.setVisibility(zebraOn ? View.VISIBLE : View.GONE);
+        if (!zebraOn) { zebraCells = null; zebraView.invalidate(); return; }
+        new Thread(() -> {
+            while (zebraOn) {
+                try {
+                    CameraSource c = cam;
+                    byte[] j = c == null ? null : c.snapshotForAi(60);
+                    if (j != null) {
+                        android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                        o.inSampleSize = 4;
+                        android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeByteArray(j, 0, j.length, o);
+                        if (b != null) {
+                            android.graphics.Bitmap sb = android.graphics.Bitmap.createScaledBitmap(b, ZC * 4, ZR * 4, true);
+                            int[] px = new int[ZC * 4 * ZR * 4];
+                            sb.getPixels(px, 0, ZC * 4, 0, 0, ZC * 4, ZR * 4);
+                            boolean[] cells = new boolean[ZC * ZR];
+                            for (int cy = 0; cy < ZR; cy++) for (int cx = 0; cx < ZC; cx++) {
+                                int hot = 0;
+                                for (int yy = 0; yy < 4; yy++) for (int xx = 0; xx < 4; xx++) {
+                                    int p = px[(cy * 4 + yy) * ZC * 4 + cx * 4 + xx];
+                                    int lum = (((p >> 16) & 0xff) * 77 + ((p >> 8) & 0xff) * 150 + (p & 0xff) * 29) >> 8;
+                                    if (lum >= 245) hot++;
+                                }
+                                cells[cy * ZC + cx] = hot >= 6;
+                            }
+                            if (sb != b) sb.recycle();
+                            b.recycle();
+                            zebraCells = cells;
+                            runOnUiThread(() -> zebraView.invalidate());
+                        }
+                    }
+                } catch (Throwable ignored) { }
+                try { Thread.sleep(500); } catch (InterruptedException ignored) { }
+            }
+        }).start();
+    }
+
+    // ---------- ⏱ 타임랩스 ----------
+    static final int[] TL_SEC = {1, 2, 5, 10, 30};
+    private volatile boolean tlOn;
+    private TimeLapse tl;
+
+    private void toggleTimeLapse() {
+        if (tlOn) { stopTimeLapse(); return; }
+        String[] items = new String[TL_SEC.length];
+        for (int i = 0; i < TL_SEC.length; i++) items[i] = TL_SEC[i] + "초마다 한 장 (10분 → " + Math.max(1, 600 / TL_SEC[i] / TimeLapse.FPS) + "초 영상)";
+        new android.app.AlertDialog.Builder(this).setTitle("⏱ 타임랩스 간격")
+                .setSingleChoiceItems(items, prefs.getInt("tlIdx", 1), (d, w) -> { prefs.edit().putInt("tlIdx", w).apply(); d.dismiss(); startTimeLapse(TL_SEC[w]); })
+                .setNegativeButton("취소", null).show();
+    }
+
+    private void startTimeLapse(int sec) {
+        if (tlOn) return;
+        tl = new TimeLapse(this);
+        tlOn = true;
+        paintTool(tlBtn, true);
+        tlBtn.setText("■ 타임랩스 0장");
+        log("⏱ 타임랩스 시작 (" + sec + "초마다)");
+        new Thread(() -> {
+            TimeLapse t = tl;
+            long next = System.currentTimeMillis();
+            while (tlOn) {
+                long now = System.currentTimeMillis();
+                if (now >= next) {
+                    next = now + sec * 1000L;
+                    CameraSource c = cam;
+                    byte[] j = c == null ? null : c.snapshot(90);
+                    if (j != null) { t.add(j); int n = t.count(); runOnUiThread(() -> { if (tlOn) tlBtn.setText("■ 타임랩스 " + n + "장"); }); }
+                }
+                try { Thread.sleep(100); } catch (InterruptedException ignored) { }
+            }
+        }).start();
+    }
+
+    private void stopTimeLapse() {
+        if (!tlOn) return;
+        tlOn = false;
+        paintTool(tlBtn, false);
+        tlBtn.setText("⏱ 타임랩스");
+        TimeLapse t = tl;
+        if (t == null) return;
+        if (t.count() < 2) { t.discard(); toast("사진이 너무 적어서 영상을 만들지 않았어요"); return; }
+        String name = "aicam_timelapse_" + stamp();
+        toast("⏱ " + t.count() + "장으로 영상을 만드는 중…");
+        new Thread(() -> {
+            try {
+                android.net.Uri u = t.encode(this, "AI캠", name, (d, all) -> runOnUiThread(() -> answer.setText("⏱ 타임랩스 영상 만드는 중… " + d + "/" + all)));
+                runOnUiThread(() -> { answer.setText("⏱ 타임랩스 영상을 저장했어요 (갤러리 Movies/AI캠)"); toast("⏱ 타임랩스 저장 완료"); });
+                log("⏱ 타임랩스 저장 → 갤러리 Movies/AI캠/" + name + ".mp4");
+                uploadClip(u, name, 0, "타임랩스", "");
+            } catch (Exception e) {
+                log("⏱ 타임랩스 만들기 실패: " + e.getMessage());
+                runOnUiThread(() -> toast("타임랩스 실패: " + e.getMessage()));
+            }
+        }).start();
+    }
+
+    // ---------- 🎯 자동 프레이밍 (얼굴 따라가기) ----------
+    private volatile boolean framing;
+
+    private void toggleFraming() {
+        if (framing) { framing = false; paintTool(frameBtn, false); return; }
+        CameraSource c0 = cam;
+        if (c0 == null || !c0.setCrop(null)) {
+            toast("이 카메라는 자동 프레이밍이 안 돼요. '🔌 USB 웹캠'(직접 연결)이나 폰 뒤 카메라에서 써 주세요");
+            return;
+        }
+        framing = true;
+        paintTool(frameBtn, true);
+        log("🎯 자동 프레이밍 시작 (얼굴을 가운데로)");
+        new Thread(() -> {
+            float[] cur = {0, 0, 1, 1}, tgt = {0, 0, 1, 1};
+            long lastSeen = 0;
+            int tick = 0;
+            CameraSource used = cam;
+            while (framing) {
+                CameraSource c = cam;
+                if (c != used) { used = c; cur = new float[]{0, 0, 1, 1}; }
+                if (tick++ % 6 == 0 && c != null) {
+                    float[] f = findFaces(c.snapshotForAi(70));
+                    if (f != null) {
+                        // f = {중심x, 중심y, 눈 사이 거리} (사진 기준 0~1) → 전체 화면 기준
+                        float cx = f[0], cy = f[1], ed = f[2];
+                        if (c.snapshotCropped()) { float w = cur[2] - cur[0], h = cur[3] - cur[1]; cx = cur[0] + cx * w; cy = cur[1] + cy * h; ed *= w; }
+                        float size = Math.max(0.45f, Math.min(1f, ed * 9f));
+                        float l = cx - size / 2, t = cy - size * 0.42f;
+                        l = Math.max(0, Math.min(1 - size, l)); t = Math.max(0, Math.min(1 - size, t));
+                        tgt = new float[]{l, t, l + size, t + size};
+                        lastSeen = System.currentTimeMillis();
+                    } else if (System.currentTimeMillis() - lastSeen > 2500) tgt = new float[]{0, 0, 1, 1};
+                }
+                boolean moved = false;
+                for (int i = 0; i < 4; i++) { float d = tgt[i] - cur[i]; if (Math.abs(d) > 0.001f) { cur[i] += d * 0.12f; moved = true; } }
+                if (moved && c != null) {
+                    boolean full = cur[0] < 0.005f && cur[1] < 0.005f && cur[2] > 0.995f && cur[3] > 0.995f;
+                    c.setCrop(full ? null : new android.graphics.RectF(cur[0], cur[1], cur[2], cur[3]));
+                }
+                try { Thread.sleep(60); } catch (InterruptedException ignored) { }
+            }
+            CameraSource c = cam;
+            if (c != null) c.setCrop(null);
+            log("🎯 자동 프레이밍 끝");
+        }).start();
+    }
+
+    /** 얼굴들의 가운데와 크기 (휴대폰 안에서 찾기, 인터넷 안 씀) */
+    private static float[] findFaces(byte[] jpeg) {
+        if (jpeg == null) return null;
+        try {
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inPreferredConfig = android.graphics.Bitmap.Config.RGB_565;
+            o.inSampleSize = 2;
+            android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
+            if (b == null) return null;
+            int w = 320, h = Math.max(2, (b.getHeight() * 320 / b.getWidth()) & ~1);
+            android.graphics.Bitmap s = android.graphics.Bitmap.createScaledBitmap(b, w, h, true).copy(android.graphics.Bitmap.Config.RGB_565, false);
+            b.recycle();
+            android.media.FaceDetector.Face[] fs = new android.media.FaceDetector.Face[4];
+            int n = new android.media.FaceDetector(w, h, fs.length).findFaces(s, fs);
+            s.recycle();
+            if (n <= 0) return null;
+            float sx = 0, sy = 0, ed = 0;
+            android.graphics.PointF p = new android.graphics.PointF();
+            int used = 0;
+            for (int i = 0; i < n; i++) {
+                if (fs[i] == null || fs[i].confidence() < 0.3f) continue;
+                fs[i].getMidPoint(p);
+                sx += p.x; sy += p.y; ed = Math.max(ed, fs[i].eyesDistance()); used++;
+            }
+            if (used == 0) return null;
+            return new float[]{sx / used / w, sy / used / h, ed / w};
+        } catch (Throwable e) { return null; }
+    }
+
+    // ---------- 📝 프롬프터 ----------
+    private ScrollView promptScroll;
+    private TextView promptText;
+    private volatile boolean promptOn, promptPaused;
+
+    private void prompterDialog() {
+        if (promptOn) { stopPrompter(); return; }
+        LinearLayout f = new LinearLayout(this);
+        f.setOrientation(LinearLayout.VERTICAL);
+        f.setPadding(dp(20), dp(8), dp(20), 0);
+        EditText e = edit(f);
+        e.setSingleLine(false);
+        e.setMinLines(5);
+        e.setMaxLines(10);
+        e.setGravity(Gravity.TOP);
+        e.setHint("여기에 대본을 붙여넣거나 적어 주세요");
+        e.setText(prefs.getString("promptScript", ""));
+        f.addView(label("흐르는 속도"));
+        android.widget.SeekBar sb = new android.widget.SeekBar(this);
+        sb.setMax(9);
+        sb.setProgress(prefs.getInt("promptSpeed", 3) - 1);
+        sb.setProgressTintList(ColorStateList.valueOf(ACC));
+        sb.setThumbTintList(ColorStateList.valueOf(ACC));
+        f.addView(sb);
+        android.app.AlertDialog d = new android.app.AlertDialog.Builder(this).setTitle("📝 프롬프터").setView(f)
+                .setPositiveButton("화면 위에 띄우기", null)
+                .setNeutralButton("전체 화면", null)
+                .setNegativeButton("닫기", null).create();
+        d.setOnShowListener(x -> {
+            View.OnClickListener go = v -> {
+                String sc = e.getText().toString().trim();
+                if (sc.isEmpty()) { toast("대본을 먼저 넣어 주세요"); return; }
+                prefs.edit().putString("promptScript", sc).putInt("promptSpeed", sb.getProgress() + 1).apply();
+                d.dismiss();
+                if (v == d.getButton(android.app.AlertDialog.BUTTON_NEUTRAL)) fullPrompter(sc); else startPrompter(sc);
+            };
+            d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(go);
+            d.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener(go);
+        });
+        d.show();
+    }
+
+    private final Runnable promptTick = new Runnable() {
+        @Override public void run() {
+            if (!promptOn) return;
+            if (!promptPaused) promptScroll.scrollBy(0, Math.max(1, prefs.getInt("promptSpeed", 3) * dp(1) / 2));
+            bgH.postDelayed(this, 40);
+        }
+    };
+
+    private void startPrompter(String sc) {
+        promptText.setText(sc);
+        int h = promptScroll.getHeight();
+        promptText.setPadding(dp(16), Math.max(dp(60), h * 2 / 3), dp(16), Math.max(dp(60), h));
+        promptScroll.setVisibility(View.VISIBLE);
+        promptScroll.scrollTo(0, 0);
+        promptOn = true; promptPaused = false;
+        paintTool(promptBtn, true);
+        promptBtn.setText("■ 프롬프터");
+        bgH.removeCallbacks(promptTick);
+        bgH.postDelayed(promptTick, 800);
+    }
+
+    private void stopPrompter() {
+        promptOn = false;
+        bgH.removeCallbacks(promptTick);
+        promptScroll.setVisibility(View.GONE);
+        paintTool(promptBtn, false);
+        promptBtn.setText("📝 프롬프터");
+    }
+
+    /** 전체 화면 프롬프터 (폰을 카메라 옆에 세워 두고 읽기) */
+    private void fullPrompter(String sc) {
+        android.app.Dialog d = new android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(0xFF000000);
+        sv.setVerticalScrollBarEnabled(false);
+        TextView t = text(sc, 34, 0xFFFFFFFF, true);
+        t.setLineSpacing(dp(8), 1f);
+        int sh = getResources().getDisplayMetrics().heightPixels;
+        t.setPadding(dp(24), sh / 2, dp(24), sh);
+        sv.addView(t);
+        final boolean[] paused = {false};
+        t.setOnClickListener(v -> paused[0] = !paused[0]);
+        d.setContentView(sv);
+        Runnable[] tick = new Runnable[1];
+        tick[0] = () -> {
+            if (!d.isShowing()) return;
+            if (!paused[0]) sv.scrollBy(0, Math.max(1, prefs.getInt("promptSpeed", 3) * dp(1) / 2 + 1));
+            bgH.postDelayed(tick[0], 40);
+        };
+        d.setOnDismissListener(x -> bgH.removeCallbacks(tick[0]));
+        d.show();
+        toast("누르면 멈춤/다시 흐름 · 뒤로 가기로 끝");
+        bgH.postDelayed(tick[0], 1200);
+    }
+
+    // ---------- ✋ 손 제스처 (AI가 몇 초마다 봄) ----------
+    private volatile boolean gestureOn;
+
+    private void toggleGesture() {
+        if (gestureOn) { gestureOn = false; paintTool(gestBtn, false); log("✋ 손 제스처 끝"); return; }
+        saveKey();
+        if (key().isEmpty()) { toast("먼저 설정에서 Gemini API 키를 넣어 주세요"); return; }
+        gestureOn = true;
+        paintTool(gestBtn, true);
+        log("✋ 손 제스처 시작: ✋ 녹화 시작 · ✊ 녹화 끝 · ✌️ 사진 · 👍 타임랩스");
+        new Thread(() -> {
+            long cool = 0;
+            String prev = "";
+            while (gestureOn) {
+                try { Thread.sleep(3000); } catch (InterruptedException ignored) { }
+                if (!gestureOn || busy || liveOn() || System.currentTimeMillis() < cool) continue;
+                try {
+                    CameraSource c = cam;
+                    byte[] j = c == null ? null : small(c.snapshotForAi(60), 480);
+                    if (j == null) continue;
+                    String a = Gemini.askWithRetry(key(), "gemini-flash-lite-latest, " + models(),
+                            "사진에서 카메라를 향해 든 손 모양만 봐. 펼친 손바닥이면 OPEN, 주먹이면 FIST, 브이(검지·중지)면 V, 엄지척이면 THUMB, 손이 없거나 애매하면 NONE. 단어 하나만 답해.",
+                            j, null, s -> { }).trim().toUpperCase(Locale.ROOT);
+                    String g = a.contains("OPEN") ? "OPEN" : a.contains("FIST") ? "FIST" : a.contains("THUMB") ? "THUMB" : a.startsWith("V") ? "V" : "NONE";
+                    if (g.equals("NONE") || g.equals(prev)) { prev = g; continue; }
+                    prev = g;
+                    cool = System.currentTimeMillis() + 4000;
+                    final String gg = g;
+                    runOnUiThread(() -> gestureAct(gg));
+                } catch (Exception e) {
+                    String m = String.valueOf(e.getMessage());
+                    if (m.contains("429")) { log("✋ 사용 한도에 걸려서 잠깐 쉬어요"); cool = System.currentTimeMillis() + 30000; }
+                }
+            }
+        }).start();
+    }
+
+    private void gestureAct(String g) {
+        switch (g) {
+            case "OPEN": if (!cam.isRecording()) { say("녹화 시작"); toggleRecord(); } break;
+            case "FIST": if (cam.isRecording()) { say("녹화 끝"); toggleRecord(); } break;
+            case "V": say("찰칵"); takePhoto(); break;
+            case "THUMB": if (tlOn) { say("타임랩스 끝"); stopTimeLapse(); } else { say("타임랩스 시작"); startTimeLapse(TL_SEC[prefs.getInt("tlIdx", 1)]); } break;
+        }
+        log("✋ 제스처: " + g);
+    }
+
+    private static byte[] small(byte[] jpeg, int maxW) {
+        if (jpeg == null) return null;
+        try {
+            android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+            if (b == null || b.getWidth() <= maxW) return jpeg;
+            android.graphics.Bitmap s = android.graphics.Bitmap.createScaledBitmap(b, maxW, b.getHeight() * maxW / b.getWidth(), true);
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            s.compress(android.graphics.Bitmap.CompressFormat.JPEG, 75, bo);
+            s.recycle(); b.recycle();
+            return bo.toByteArray();
+        } catch (Throwable e) { return jpeg; }
+    }
+
+    // ---------- 🗣 음성 명령 (휴대폰 음성 인식) ----------
+    private android.speech.SpeechRecognizer vcRec;
+    private boolean voiceOn, vcListening;
+
+    private void toggleVoiceCmd() {
+        if (voiceOn) {
+            voiceOn = false;
+            pauseVoice();
+            if (vcRec != null) { try { vcRec.destroy(); } catch (Exception ignored) { } vcRec = null; }
+            paintTool(voiceBtn, false);
+            log("🗣 음성 명령 끝");
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 3); return; }
+        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(this)) { toast("이 폰에는 음성 인식이 없어요 (구글 앱을 설치·업데이트해 주세요)"); return; }
+        voiceOn = true;
+        paintTool(voiceBtn, true);
+        log("🗣 음성 명령 시작: '사진 찍어', '녹화 시작', '녹화 끝', '줌 인', '밝게'…");
+        listenCmd();
+    }
+
+    private void pauseVoice() {
+        if (vcRec != null && vcListening) { try { vcRec.cancel(); } catch (Exception ignored) { } }
+        vcListening = false;
+        if (voiceOn) { bgH.removeCallbacks(vcRetry); bgH.postDelayed(vcRetry, 1500); }
+    }
+
+    private final Runnable vcRetry = this::listenCmd;
+
+    private void listenCmd() {
+        if (!voiceOn || isFinishing()) return;
+        bgH.removeCallbacks(vcRetry);
+        if (busy || liveOn() || following || Mic.busy() || (ttsReady && tts.isSpeaking())) { bgH.postDelayed(vcRetry, 1000); return; }
+        if (vcRec == null) {
+            vcRec = android.speech.SpeechRecognizer.createSpeechRecognizer(this);
+            vcRec.setRecognitionListener(new android.speech.RecognitionListener() {
+                @Override public void onReadyForSpeech(Bundle b) { }
+                @Override public void onBeginningOfSpeech() { }
+                @Override public void onRmsChanged(float v) { }
+                @Override public void onBufferReceived(byte[] b) { }
+                @Override public void onEndOfSpeech() { }
+                @Override public void onError(int e) { vcListening = false; if (voiceOn) bgH.postDelayed(vcRetry, e == android.speech.SpeechRecognizer.ERROR_NO_MATCH || e == android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT ? 200 : 1500); }
+                @Override public void onResults(Bundle b) {
+                    vcListening = false;
+                    java.util.ArrayList<String> r = b.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (r != null) for (String s : r) if (voiceCmd(s)) break;
+                    if (voiceOn) bgH.postDelayed(vcRetry, 600);
+                }
+                @Override public void onPartialResults(Bundle b) { }
+                @Override public void onEvent(int t, Bundle b) { }
+            });
+        }
+        android.content.Intent it = new android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        it.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        it.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "ko-KR");
+        it.putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+        it.putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+        try { vcRec.startListening(it); vcListening = true; } catch (Exception e) { bgH.postDelayed(vcRetry, 2000); }
+    }
+
+    /** 알아들은 말이 명령이면 실행하고 true */
+    private boolean voiceCmd(String raw) {
+        String t = raw.replace(" ", "");
+        if (t.matches(".*(녹화|촬영|영상)(끝|멈|정지|그만|종료|중지).*") || t.contains("그만찍")) {
+            if (cam.isRecording()) { toggleRecord(); say("녹화 끝"); } return done("녹화 끝", raw);
+        }
+        if (t.matches(".*(녹화|촬영|영상)(시작|해|찍어|켜).*")) {
+            if (!cam.isRecording()) { say("녹화 시작"); toggleRecord(); } return done("녹화 시작", raw);
+        }
+        if (t.contains("타임랩스")) {
+            if (t.matches(".*(끝|멈|그만|종료|정지).*")) { if (tlOn) stopTimeLapse(); }
+            else if (!tlOn) startTimeLapse(TL_SEC[prefs.getInt("tlIdx", 1)]);
+            return done("타임랩스", raw);
+        }
+        if (t.contains("프롬프터") || t.contains("대본")) {
+            if (t.matches(".*(끝|멈|그만|꺼).*")) { if (promptOn) stopPrompter(); }
+            else if (!promptOn && !prefs.getString("promptScript", "").isEmpty()) startPrompter(prefs.getString("promptScript", ""));
+            return done("프롬프터", raw);
+        }
+        if (t.contains("줌인") || t.contains("확대") || t.contains("가까이")) { ctlStep("zoom", 20); return done("줌 인", raw); }
+        if (t.contains("줌아웃") || t.contains("축소") || t.contains("멀리")) { ctlStep("zoom", -20); return done("줌 아웃", raw); }
+        if (t.contains("밝게")) { ctlStep("bright", 12); return done("밝게", raw); }
+        if (t.contains("어둡게")) { ctlStep("bright", -12); return done("어둡게", raw); }
+        if (t.contains("사진") || t.contains("찍어") || t.contains("찰칵") || t.contains("김치")) { say("찰칵"); takePhoto(); return done("사진", raw); }
+        return false;
+    }
+
+    private boolean done(String what, String heard) { log("🗣 \"" + heard + "\" → " + what); return true; }
+
+    private void ctlStep(String k, int d) {
+        CameraSource c = cam;
+        ctlExec.execute(() -> {
+            if (c == null) return;
+            int v = prefs.contains("ctl_" + k) ? prefs.getInt("ctl_" + k, 50) : c.ctlGet(k);
+            if (v < 0) { runOnUiThread(() -> toast("이 카메라는 " + (k.equals("zoom") ? "줌" : "밝기") + " 조절이 안 돼요")); return; }
+            int nv = Math.max(0, Math.min(100, v + d));
+            prefs.edit().putInt("ctl_" + k, nv).apply();
+            c.ctlSet(k, nv);
+        });
     }
 
     // ============================== 🎛 화면 조절 (DJI 앱처럼) ==============================
