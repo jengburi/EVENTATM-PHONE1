@@ -1,0 +1,9 @@
+{
+  "name": "jengburi-call-server",
+  "version": "1.0.0",
+  "description": "쟁부리 AI 전화 중계 서버 (Twilio 전화 <-> Gemini 라이브)",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "ws": "^8.18.0" }
+}

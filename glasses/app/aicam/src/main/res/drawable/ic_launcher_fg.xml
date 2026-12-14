@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 주황 웹캠 + 반짝이 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFB020" android:pathData="M54,30 m-20,0 a20,20 0 1,0 40,0 a20,20 0 1,0 -40,0" />
+    <path android:fillColor="#FF0B0E15" android:pathData="M54,30 m-11,0 a11,11 0 1,0 22,0 a11,11 0 1,0 -22,0" />
+    <path android:fillColor="#FF5B9BFF" android:pathData="M54,30 m-6,0 a6,6 0 1,0 12,0 a6,6 0 1,0 -12,0" />
+    <path android:fillColor="#CCFFFFFF" android:pathData="M51,27 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0" />
+    <path android:fillColor="#FFFFB020" android:pathData="M50,50 h8 v14 h-8 z" />
+    <path android:fillColor="#FFFFB020" android:pathData="M38,66 h32 a4,4 0 0 1 4,4 v2 h-40 v-2 a4,4 0 0 1 4,-4 z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M80,18 q1.4,5.6 7,7 q-5.6,1.4 -7,7 q-1.4,-5.6 -7,-7 q5.6,-1.4 7,-7 z" />
+</vector>
