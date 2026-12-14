@@ -64,7 +64,7 @@ public class AiCamActivity extends Activity {
     static final String[] CAMS = {"🔌 USB 웹캠", "📱 폰 뒤 카메라", "🤳 폰 앞 카메라", "🔌 USB 웹캠 (시스템 방식)"};
     private TextToSpeech tts;
     private boolean ttsReady;
-    private volatile boolean busy, watching, checking;
+    private volatile boolean busy, watching, checking, following, followStop;
     private int hintLevel = 0;
     private String lastWatch = "";
     private final List<String> session = new ArrayList<>();
@@ -495,7 +495,7 @@ public class AiCamActivity extends Activity {
         recLabel = (TextView) ((LinearLayout) rec).getChildAt(1);
         rec.setOnClickListener(v -> toggleRecord());
         askBtn = cell(r1, "mic", T_PURPLE, "물어보기", false);
-        askBtn.setOnClickListener(v -> run("질문", this::askVoice));
+        askBtn.setOnClickListener(v -> askOrStop());
         askHintView = text("", 12, SUB, false);
         askHintView.setPadding(dp(4), dp(4), 0, 0);
         col.addView(askHintView);
@@ -585,7 +585,7 @@ public class AiCamActivity extends Activity {
         ar.setPadding(0, dp(10), 0, 0);
         ac.addView(ar);
         chip(ar, "replay", "다시 듣기").setOnClickListener(v -> say(answer.getText().toString()));
-        chip(ar, "mic", "다시 묻기").setOnClickListener(v -> run("질문", this::askVoice));
+        chip(ar, "mic", "다시 묻기").setOnClickListener(v -> askOrStop());
 
         // ---------------- AI 기능 ----------------
         LinearLayout ai = (LinearLayout) cpages[1].getChildAt(0);
@@ -678,6 +678,7 @@ public class AiCamActivity extends Activity {
         Switch stabSw = sw(sws, "흔들림 보정 (폰 카메라: 기기 보정 · 웹캠 직접 연결: 화면 보정, 가장자리 8% 잘림)", "stab", true);
         stabSw.setOnCheckedChangeListener((v, on) -> { prefs.edit().putBoolean("stab", on).apply(); switchCam(prefs.getInt("camSrc", 0)); toast(on ? "흔들림 보정을 켰어요" : "흔들림 보정을 껐어요"); });
         sw(sws, "목소리로 읽어 주기", "speak", true);
+        sw(sws, "물어보기 뒤 이어서 대화 (대답 끝나면 '삑' 후 다시 들어요 · 조용하면 끝)", "askFollow", true);
         sw(sws, "과외: 질문하면 정답까지 바로 알려주기", "giveAnswer", false);
 
         LinearLayout mic = card(st);
@@ -1658,7 +1659,46 @@ public class AiCamActivity extends Activity {
                 ? "문제의 정답은 바로 말하지 말고 스스로 풀게 다음 한 걸음을 알려 줘. 개념이나 단어 뜻은 바로 알려줘도 돼.\n" : "";
         String a = ask(base() + "사용자가 음성으로 질문했어(첨부 오디오). 화면을 보고 그 질문에 바로 답해. 질문을 다시 적지 마.\n" + extra + history(), j, wav);
         session.add(mode.name + " 질문 → " + a);
-        return a;
+        if (!prefs.getBoolean("askFollow", true)) return a;
+        return followUp(a, extra);
+    }
+
+    /** 찍고 묻기 뒤 이어서 대화: 대답을 다 읽으면 '삑' 후 다시 듣고, 조용하거나 '그만'이면 끝. 물어보기를 한 번 더 누르면 끝. */
+    private String followUp(String first, String extra) throws Exception {
+        StringBuilder past = new StringBuilder("사용자: (음성 질문)\nAI: " + first + "\n");
+        String last = first;
+        show(first, true);
+        following = true; followStop = false;
+        try {
+            for (int turn = 0; turn < 8; turn++) {
+                waitSpeech(120);
+                if (followStop || liveOn() || isFinishing()) break;
+                final String shown = last;
+                runOnUiThread(() -> answer.setText(shown + "\n\n🎤 이어서 말씀하세요 (조용히 있거나 '그만'이면 끝나요 · 물어보기를 다시 누르면 끝)"));
+                byte[] wav = Mic.record(7, 20, this::log);
+                if (followStop || liveOn()) break;
+                if (wav == null) { log("이어 말하기 끝 (조용해서)"); break; }
+                byte[] j = null;
+                try { j = cam.snapshotForAi(85); } catch (Exception ignored) { }
+                String a = ask(base() + "지금 사용자와 이어서 대화 중이야. 첨부 사진은 지금 웹캠 화면이야.\n지금까지 대화:\n" + past
+                        + "\n사용자가 방금 음성으로 이어서 말했어(첨부 오디오). 앞 대화를 이어받아 바로 답해. 질문을 다시 적지 마.\n"
+                        + "사용자가 '그만', '됐어', '끝', '없어' 같은 뜻으로 말했으면 다른 말 없이 [끝] 이라고만 답해.\n" + extra, j, wav);
+                if (followStop) break;
+                if (a.contains("[끝]")) { show("알겠어요. 필요하면 다시 물어보세요", true); return null; }
+                session.add(mode.name + " 이어서 → " + a);
+                past.append("사용자: (음성)\nAI: ").append(a.length() > 400 ? a.substring(0, 400) : a).append("\n");
+                last = a;
+                show(a, true);
+            }
+        } finally { following = false; }
+        final String fin = last;
+        runOnUiThread(() -> answer.setText(fin));
+        return null;
+    }
+
+    private void askOrStop() {
+        if (following) { followStop = true; Mic.cancel = true; try { tts.stop(); } catch (Exception ignored) { } toast("이어 말하기를 끝낼게요"); return; }
+        run("질문", this::askVoice);
     }
 
     private String doAction() throws Exception {
