@@ -34,6 +34,9 @@ public class UsbDirect {
     private volatile boolean running;
     private Thread th;
     private UsbDeviceConnection conn;
+    // 화면 조절용: 제어 인터페이스 번호, 처리 장치(PU)·카메라 단자(CT) 번호
+    private volatile int vcIf = -1, puId = -1, ctId = -1;
+    private final java.util.Map<String, int[]> ctlRange = new java.util.HashMap<>();
     private volatile Surface surface;
     public volatile byte[] jpeg;
     public volatile int w, h;
@@ -49,6 +52,74 @@ public class UsbDirect {
 
     public void setSurface(Surface s) { surface = s; }
     public boolean hasFrame() { return jpeg != null; }
+
+    // ================= 화면 조절 (UVC 표준 제어) =================
+    /** {장치(1=PU, 2=CT), 선택자, 길이, 자동 선택자(없으면 0)} */
+    private static int[] ctlDef(String k) {
+        switch (k) {
+            case "bright": return new int[]{1, 0x02, 2, 0};
+            case "contrast": return new int[]{1, 0x03, 2, 0};
+            case "sat": return new int[]{1, 0x07, 2, 0};
+            case "sharp": return new int[]{1, 0x08, 2, 0};
+            case "wb": return new int[]{1, 0x0A, 2, 0x0B};
+            case "zoom": return new int[]{2, 0x0B, 2, 0};
+        }
+        return null;
+    }
+
+    private int xfer(boolean get, int req, int[] d, int sel, byte[] buf, int len) {
+        UsbDeviceConnection c = conn;
+        int unit = d[0] == 1 ? puId : ctId;
+        if (c == null || vcIf < 0 || unit < 0) return -1;
+        return c.controlTransfer(get ? 0xA1 : 0x21, req, sel << 8, (unit << 8) | vcIf, buf, len, 500);
+    }
+
+    private int getVal(int req, int[] d) {
+        byte[] b = new byte[d[2]];
+        if (xfer(true, req, d, d[1], b, d[2]) != d[2]) return Integer.MIN_VALUE;
+        return d[2] == 1 ? (b[0] & 0xff) : (short) ((b[0] & 0xff) | (b[1] & 0xff) << 8);
+    }
+
+    /** {최소, 최대, 기본} 또는 null (지원 안 함) */
+    private synchronized int[] range(String k) {
+        if (ctlRange.containsKey(k)) return ctlRange.get(k);
+        int[] d = ctlDef(k), r = null;
+        if (d != null) {
+            int mn = getVal(0x82, d), mx = getVal(0x83, d), df = getVal(0x87, d);
+            if (mn != Integer.MIN_VALUE && mx != Integer.MIN_VALUE && mx > mn) r = new int[]{mn, mx, df == Integer.MIN_VALUE ? mn : df};
+        }
+        ctlRange.put(k, r);
+        return r;
+    }
+
+    public int ctlGet(String k) {
+        try {
+            int[] r = range(k);
+            if (r == null) return -1;
+            int v = getVal(0x81, ctlDef(k));
+            if (v == Integer.MIN_VALUE) v = r[2];
+            return Math.max(0, Math.min(100, Math.round((v - r[0]) * 100f / (r[1] - r[0]))));
+        } catch (Exception e) { return -1; }
+    }
+
+    public void ctlSet(String k, int pct) {
+        try {
+            int[] r = range(k), d = ctlDef(k);
+            if (r == null) return;
+            if (d[3] != 0) xfer(false, 0x01, d, d[3], new byte[]{0}, 1); // 자동 끄기
+            int v = r[0] + Math.round((r[1] - r[0]) * Math.max(0, Math.min(100, pct)) / 100f);
+            xfer(false, 0x01, d, d[1], new byte[]{(byte) v, (byte) (v >> 8)}, 2);
+        } catch (Exception ignored) { }
+    }
+
+    public void ctlAuto(String k) {
+        try {
+            int[] r = range(k), d = ctlDef(k);
+            if (d != null && d[3] != 0) { xfer(false, 0x01, d, d[3], new byte[]{1}, 1); return; }
+            if (r == null) return;
+            xfer(false, 0x01, d, d[1], new byte[]{(byte) r[2], (byte) (r[2] >> 8)}, 2);
+        } catch (Exception ignored) { }
+    }
 
     /** 진단용: 웹캠이 영상을 어떤 방식으로 보내는지 */
     public static String describe(UsbDevice d) {
@@ -119,6 +190,8 @@ public class UsbDirect {
         conn = um.openDevice(dev);
         if (conn == null) { state.onState("웹캠을 열 수 없어요 (다른 앱이 쓰는 중?)", false); return; }
         boolean c1 = vc == null || conn.claimInterface(vc, true);
+        vcIf = vc == null ? -1 : vc.getId();
+        ctlRange.clear();
         boolean c2 = conn.claimInterface(vs, true);
         log.log("직접 연결: 인터페이스 잡기 제어=" + c1 + " 영상=" + c2 + ", 통로 0x" + Integer.toHexString(ep.getAddress()) + " 묶음크기 " + ep.getMaxPacketSize());
         clearHalt(ep);
@@ -134,6 +207,8 @@ public class UsbDirect {
             if (type == 4 && len >= 9) { curIf = raw[i + 2] & 0xff; curClass = raw[i + 5] & 0xff; curSub = raw[i + 6] & 0xff; }
             else if (type == 0x24 && curClass == 14 && len >= 3) {
                 int sub = raw[i + 2] & 0xff;
+                if (curSub == 1 && sub == 0x05 && len >= 4) puId = raw[i + 3] & 0xff;
+                if (curSub == 1 && sub == 0x02 && len >= 6 && ((raw[i + 4] & 0xff) | (raw[i + 5] & 0xff) << 8) == 0x0201) ctId = raw[i + 3] & 0xff;
                 if (curSub == 1 && sub == 0x01 && len >= 5) bcd = (raw[i + 3] & 0xff) | (raw[i + 4] & 0xff) << 8;
                 if (curSub == 2 && curIf == vs.getId()) {
                     if (sub == 0x06 || sub == 0x04 || sub == 0x10) { curFmtType = sub; if (sub == 0x06) mjpegFmt = raw[i + 3] & 0xff; }

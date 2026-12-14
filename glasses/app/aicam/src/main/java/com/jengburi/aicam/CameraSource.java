@@ -19,4 +19,15 @@ public interface CameraSource {
     void startRecording(Context ctx, String folder, String name, boolean audio, Cam.RecDone cb);
     void startRecording(Context ctx, String folder, String name, boolean audio, int bitRate, Cam.RecDone cb);
     void stopRecording();
+
+    // ---- 화면 조절 (DJI 앱처럼) ----
+    /** 조절 항목: 밝기, 대비, 채도, 선명도, 색온도(왼쪽 차갑게 ~ 오른쪽 따뜻하게), 줌 */
+    String[] CTL_KEYS = {"bright", "contrast", "sat", "sharp", "wb", "zoom"};
+    String[] CTL_NAMES = {"밝기", "대비", "채도", "선명도", "색온도", "줌"};
+    /** 지금 값 0~100. 이 카메라가 지원 안 하면 -1 */
+    default int ctlGet(String k) { return -1; }
+    /** 0~100 으로 맞추기 (색온도는 자동을 끄고 맞춤) */
+    default void ctlSet(String k, int pct) { }
+    /** 자동/기본값으로 되돌리기 */
+    default void ctlAuto(String k) { }
 }

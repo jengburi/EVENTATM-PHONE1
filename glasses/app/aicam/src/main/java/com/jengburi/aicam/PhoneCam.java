@@ -86,6 +86,93 @@ public class PhoneCam implements CameraSource {
     }
 
     @Override public void setQuality(int q) { quality = q; }
+
+    // ---- 화면 조절: 노출 보정(밝기) · 색온도(화이트밸런스 모드) · 줌 ----
+    private android.util.Range<Integer> aeRange;
+    private android.util.Range<Float> zoomRange;   // 안드로이드 11+
+    private float maxDigital = 1f;
+    private android.graphics.Rect active;
+    private int[] awbList = {};
+    private volatile int aeComp = 0, awbIdx = -1, zoomPct = 0;
+    private volatile CaptureRequest.Builder curB;
+    static final int[] AWB_ORDER = {CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT, CameraMetadata.CONTROL_AWB_MODE_FLUORESCENT,
+            CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT, CameraMetadata.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT, CameraMetadata.CONTROL_AWB_MODE_SHADE};
+
+    private void readCtl(CameraCharacteristics ch) {
+        aeRange = ch.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+        if (aeRange != null && aeRange.getLower() >= aeRange.getUpper()) aeRange = null;
+        zoomRange = null;
+        if (Build.VERSION.SDK_INT >= 30) {
+            zoomRange = ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+            if (zoomRange != null && zoomRange.getUpper() <= 1f) zoomRange = null;
+        }
+        Float md = ch.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
+        maxDigital = md == null ? 1f : md;
+        active = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        int[] modes = ch.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES);
+        List<Integer> ok = new ArrayList<>();
+        if (modes != null) for (int o : AWB_ORDER) for (int m : modes) if (m == o) ok.add(o);
+        awbList = new int[ok.size()];
+        for (int i = 0; i < awbList.length; i++) awbList[i] = ok.get(i);
+    }
+
+    private float zoomRatio() {
+        float max = zoomRange != null ? Math.min(zoomRange.getUpper(), 8f) : Math.min(maxDigital, 8f);
+        return 1f + (max - 1f) * zoomPct / 100f;
+    }
+
+    /** 지금 조절값을 요청에 넣기 */
+    private void applyCtl(CaptureRequest.Builder b) {
+        if (aeRange != null) b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, Math.max(aeRange.getLower(), Math.min(aeRange.getUpper(), aeComp)));
+        if (awbIdx >= 0 && awbIdx < awbList.length) b.set(CaptureRequest.CONTROL_AWB_MODE, awbList[awbIdx]);
+        else b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO);
+        float z = zoomRatio();
+        if (zoomRange != null && Build.VERSION.SDK_INT >= 30) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, Math.max(zoomRange.getLower(), z));
+        else if (active != null && maxDigital > 1f) {
+            int cw = Math.round(active.width() / z), chh = Math.round(active.height() / z);
+            int l = active.left + (active.width() - cw) / 2, t = active.top + (active.height() - chh) / 2;
+            b.set(CaptureRequest.SCALER_CROP_REGION, new android.graphics.Rect(l, t, l + cw, t + chh));
+        }
+    }
+
+    private void reapply() {
+        h.post(() -> {
+            CaptureRequest.Builder b = curB;
+            CameraCaptureSession s = ses;
+            if (b == null || s == null) return;
+            try { applyCtl(b); s.setRepeatingRequest(b.build(), null, h); } catch (Exception ignored) { }
+        });
+    }
+
+    @Override public int ctlGet(String k) {
+        switch (k) {
+            case "bright": return aeRange == null ? -1 : Math.round((aeComp - aeRange.getLower()) * 100f / (aeRange.getUpper() - aeRange.getLower()));
+            case "wb": return awbList.length < 2 ? -1 : awbIdx < 0 ? 50 : Math.round(awbIdx * 100f / (awbList.length - 1));
+            case "zoom": return (zoomRange == null && maxDigital <= 1f) ? -1 : zoomPct;
+        }
+        return -1;
+    }
+
+    @Override public void ctlSet(String k, int pct) {
+        pct = Math.max(0, Math.min(100, pct));
+        switch (k) {
+            case "bright": if (aeRange == null) return; aeComp = aeRange.getLower() + Math.round((aeRange.getUpper() - aeRange.getLower()) * pct / 100f); break;
+            case "wb": if (awbList.length < 2) return; awbIdx = Math.round(pct * (awbList.length - 1) / 100f); break;
+            case "zoom": zoomPct = pct; break;
+            default: return;
+        }
+        reapply();
+    }
+
+    @Override public void ctlAuto(String k) {
+        switch (k) {
+            case "bright": aeComp = 0; break;
+            case "wb": awbIdx = -1; break;
+            case "zoom": zoomPct = 0; break;
+            default: return;
+        }
+        reapply();
+    }
     @Override public boolean isOpen() { return latest != null; }
     @Override public boolean isRecording() { return recording; }
     @Override public int width() { return size == null ? 0 : (sensorRot % 180 == 0 ? size.getWidth() : size.getHeight()); }
@@ -120,6 +207,7 @@ public class PhoneCam implements CameraSource {
             }
             if (id == null) { listener.onState("폰 " + (front ? "앞" : "뒤") + " 카메라를 찾지 못했어요", false); return; }
             CameraCharacteristics ch = cm.getCameraCharacteristics(id);
+            try { readCtl(ch); } catch (Exception ignored) { }
             int[] vs = ch.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
             int[] os = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
             eisOk = false; oisOk = false; previewStabOk = false;
@@ -233,6 +321,8 @@ public class PhoneCam implements CameraSource {
                             else if (!withRecorder && previewStabOk) b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION);
                         }
                         b.set(CaptureRequest.CONTROL_AF_MODE, withRecorder ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO : CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                        try { applyCtl(b); } catch (Exception ignored) { }
+                        curB = b;
                         s.setRepeatingRequest(b.build(), null, h);
                         if (withRecorder && rec != null && !recording) {
                             rec.start();
@@ -320,6 +410,7 @@ public class PhoneCam implements CameraSource {
                 b.set(CaptureRequest.JPEG_ORIENTATION, sensorRot);
                 b.set(CaptureRequest.JPEG_QUALITY, (byte) 95);
                 b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                try { applyCtl(b); } catch (Exception ignored) { }
                 ses.capture(b.build(), null, h);
             } catch (Exception e) { photoCb = null; cb.done(null, "사진 찍기 실패: " + e.getMessage()); }
         });

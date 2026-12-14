@@ -453,6 +453,16 @@ public class AiCamActivity extends Activity {
         pv.addView(surf, new FrameLayout.LayoutParams(-1, -1));
         overlay = new BoxOverlay(this);
         pv.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+        gridView = new View(this) {
+            final android.graphics.Paint gp = new android.graphics.Paint();
+            { gp.setColor(0x66FFFFFF); gp.setStrokeWidth(dp(1)); }
+            @Override protected void onDraw(android.graphics.Canvas c) {
+                int w = getWidth(), h = getHeight();
+                for (int i = 1; i < 3; i++) { c.drawLine(w * i / 3f, 0, w * i / 3f, h, gp); c.drawLine(0, h * i / 3f, w, h * i / 3f, gp); }
+            }
+        };
+        gridView.setVisibility(prefs.getBoolean("grid", false) ? View.VISIBLE : View.GONE);
+        pv.addView(gridView, new FrameLayout.LayoutParams(-1, -1));
         liveBadge = text("LIVE", 11, 0xFFFFFFFF, true);
         liveBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
         liveBadge.setBackground(round(0xFFE5484D, 12));
@@ -520,6 +530,14 @@ public class AiCamActivity extends Activity {
             cm.setPrimaryClip(android.content.ClipData.newPlainText("AI 캠", answer.getText()));
             toast("복사했어요");
         });
+        chip(sm, "palette", "화면 조절").setOnClickListener(v -> toggleCtl());
+        chip(sm, "grid", "격자선").setOnClickListener(v -> {
+            boolean on = !prefs.getBoolean("grid", false);
+            prefs.edit().putBoolean("grid", on).apply();
+            gridView.setVisibility(on ? View.VISIBLE : View.GONE);
+        });
+        ctlBox = card(col);
+        ctlBox.setVisibility(View.GONE);
 
         // 모드마다 나오는 버튼 묶음
         shootRow = new LinearLayout(this);
@@ -2299,8 +2317,15 @@ public class AiCamActivity extends Activity {
     static final int[] FPS_VAL = {0, 30, 20, 15};
 
     private CameraSource makeCam(int src) {
-        Cam.Listener l = (s, ok) -> runOnUiThread(() -> { status.setText(noEmoji(s)); status.setTextColor(ok ? GREEN : SUB); status.setBackground(round(ok ? 0xFF12261A : CARD, 16)); });
+        final CameraSource[] hold = new CameraSource[1];
+        final boolean[] wasOk = {false};
+        Cam.Listener l = (s, ok) -> {
+            runOnUiThread(() -> { status.setText(noEmoji(s)); status.setTextColor(ok ? GREEN : SUB); status.setBackground(round(ok ? 0xFF12261A : CARD, 16)); });
+            if (ok && !wasOk[0]) restoreCtl(hold);
+            wasOk[0] = ok;
+        };
         CameraSource c = src == 0 ? new Cam(this, this::log, l) : src == 3 ? new PhoneCam(this, false, true, this::log, l) : new PhoneCam(this, src == 2, this::log, l);
+        hold[0] = c;
         c.setQuality(prefs.getInt("quality", 0));
         if (c instanceof Cam) {
             int ri = prefs.getInt("camRes", 0), fi = prefs.getInt("camFps", 0);
@@ -2309,6 +2334,117 @@ public class AiCamActivity extends Activity {
         }
         if (c instanceof PhoneCam) { ((PhoneCam) c).recMode = prefs.getInt("recMode", 0); ((PhoneCam) c).stab = prefs.getBoolean("stab", true); }
         return c;
+    }
+
+    // ============================== 🎛 화면 조절 (DJI 앱처럼) ==============================
+    private LinearLayout ctlBox;
+    private View gridView;
+    private final java.util.concurrent.ExecutorService ctlExec = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final java.util.Map<String, Integer> ctlPending = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 카메라가 켜지면 저장해 둔 값 다시 넣기 */
+    private void restoreCtl(CameraSource[] hold) {
+        ctlExec.execute(() -> {
+            try { Thread.sleep(700); } catch (InterruptedException ignored) { }
+            CameraSource c = hold[0];
+            if (c == null) return;
+            int n = 0;
+            for (String k : CameraSource.CTL_KEYS) if (prefs.contains("ctl_" + k)) { c.ctlSet(k, prefs.getInt("ctl_" + k, 50)); n++; }
+            if (n > 0) log("🎛 화면 조절 값 " + n + "개 다시 적용");
+        });
+    }
+
+    private void ctlSet(String k, int pct) {
+        ctlPending.put(k, pct);
+        ctlExec.execute(() -> { Integer v = ctlPending.remove(k); CameraSource c = cam; if (v != null && c != null) c.ctlSet(k, v); });
+    }
+
+    private void toggleCtl() {
+        if (ctlBox.getVisibility() == View.VISIBLE) { ctlBox.setVisibility(View.GONE); return; }
+        ctlBox.setVisibility(View.VISIBLE);
+        ctlBox.removeAllViews();
+        ctlBox.addView(text("화면 조절", 16, TXT, true));
+        TextView wait = text("카메라가 지원하는 항목을 확인하는 중…", 12, SUB, false);
+        ctlBox.addView(wait);
+        CameraSource c = cam;
+        ctlExec.execute(() -> {
+            int[] cur = new int[CameraSource.CTL_KEYS.length];
+            for (int i = 0; i < cur.length; i++) cur[i] = c == null ? -1 : c.ctlGet(CameraSource.CTL_KEYS[i]);
+            runOnUiThread(() -> buildCtl(cur, wait));
+        });
+    }
+
+    private void buildCtl(int[] cur, TextView wait) {
+        StringBuilder no = new StringBuilder();
+        int shown = 0;
+        wait.setText("밀어서 바로 바꿔요. 바꾼 값은 기억해서 다음에 켜도 그대로예요.");
+        for (int i = 0; i < cur.length; i++) {
+            String k = CameraSource.CTL_KEYS[i], name = CameraSource.CTL_NAMES[i];
+            if (cur[i] < 0) { no.append(no.length() > 0 ? ", " : "").append(name); continue; }
+            shown++;
+            LinearLayout hr = new LinearLayout(this);
+            hr.setGravity(Gravity.CENTER_VERTICAL);
+            hr.setPadding(0, dp(12), 0, 0);
+            TextView nm = text(name + (k.equals("wb") ? "  (← 차갑게 · 따뜻하게 →)" : ""), 14, TXT, true);
+            hr.addView(nm, new LinearLayout.LayoutParams(0, -2, 1f));
+            boolean manual = prefs.contains("ctl_" + k);
+            TextView val = text(manual ? cur[i] + "" : "자동", 13, manual ? ACC : SUB, true);
+            hr.addView(val);
+            TextView au = text("  ↺", 16, SUB, true);
+            au.setPadding(dp(8), 0, dp(4), 0);
+            hr.addView(au);
+            ctlBox.addView(hr);
+            android.widget.SeekBar sb = new android.widget.SeekBar(this);
+            sb.setMax(100);
+            sb.setProgress(cur[i]);
+            sb.setProgressTintList(ColorStateList.valueOf(ACC));
+            sb.setThumbTintList(ColorStateList.valueOf(ACC));
+            sb.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF3A3F4A));
+            sb.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(android.widget.SeekBar b, int p, boolean user) {
+                    if (!user) return;
+                    val.setText(String.valueOf(p)); val.setTextColor(ACC);
+                    prefs.edit().putInt("ctl_" + k, p).apply();
+                    ctlSet(k, p);
+                }
+                @Override public void onStartTrackingTouch(android.widget.SeekBar b) { }
+                @Override public void onStopTrackingTouch(android.widget.SeekBar b) { }
+            });
+            ctlBox.addView(sb, new LinearLayout.LayoutParams(-1, dp(36)));
+            au.setOnClickListener(v -> autoCtl(k, sb, val));
+        }
+        if (shown == 0) wait.setText("이 카메라는 화면 조절을 지원하지 않아요. 웹캠이 꽂혀 있는지, 화면이 나오는지 확인해 주세요.");
+        if (no.length() > 0) { TextView n = text("이 카메라가 지원 안 함: " + no, 12, SUB, false); n.setPadding(0, dp(10), 0, 0); ctlBox.addView(n); }
+        if (shown > 0) {
+            TextView all = text("↺ 모두 자동으로", 14, TXT, true);
+            all.setGravity(Gravity.CENTER);
+            all.setPadding(dp(10), dp(12), dp(10), dp(12));
+            all.setBackground(press(CARD2, 14));
+            LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(-1, -2);
+            ap.topMargin = dp(12);
+            ctlBox.addView(all, ap);
+            all.setOnClickListener(v -> {
+                SharedPreferences.Editor e = prefs.edit();
+                for (String k : CameraSource.CTL_KEYS) e.remove("ctl_" + k);
+                e.apply();
+                CameraSource c = cam;
+                ctlExec.execute(() -> { if (c != null) for (String k : CameraSource.CTL_KEYS) c.ctlAuto(k); });
+                ctlBox.setVisibility(View.GONE);
+                toast("모두 자동으로 돌렸어요");
+            });
+        }
+    }
+
+    private void autoCtl(String k, android.widget.SeekBar sb, TextView val) {
+        prefs.edit().remove("ctl_" + k).apply();
+        CameraSource c = cam;
+        ctlExec.execute(() -> {
+            if (c == null) return;
+            c.ctlAuto(k);
+            try { Thread.sleep(250); } catch (InterruptedException ignored) { }
+            int v = c.ctlGet(k);
+            runOnUiThread(() -> { if (v >= 0) sb.setProgress(v); val.setText("자동"); val.setTextColor(SUB); });
+        });
     }
 
     /** 카메라 바꾸기 (웹캠 ↔ 폰 뒤 ↔ 폰 앞) */

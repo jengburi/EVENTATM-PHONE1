@@ -105,6 +105,63 @@ public class Cam implements CameraSource {
     /** 화질: 0 = 빠름(720p), 1 = 고화질(1080p), 2 = 최고(4K, 지원 시) — 바꾸면 다시 시작해야 적용 */
     public volatile int quality = 0;
     public void setQuality(int q) { quality = q; }
+
+    // ---- 화면 조절: 직접 연결이면 UsbDirect, 아니면 UVC 라이브러리 ----
+    private com.serenegiant.usb.UVCControl uvc() {
+        try { CameraHelper hh = helper; return hh == null ? null : hh.getUVCControl(); } catch (Throwable e) { return null; }
+    }
+
+    @Override public int ctlGet(String k) {
+        UsbDirect d = direct;
+        if (d != null) return d.ctlGet(k);
+        com.serenegiant.usb.UVCControl c = uvc();
+        if (c == null) return -1;
+        try {
+            switch (k) {
+                case "bright": return c.isBrightnessEnable() ? c.getBrightnessPercent() : -1;
+                case "contrast": return c.isContrastEnable() ? c.getContrastPercent() : -1;
+                case "sat": return c.isSaturationEnable() ? c.getSaturationPercent() : -1;
+                case "sharp": return c.isSharpnessEnable() ? c.getSharpnessPercent() : -1;
+                case "wb": return c.isWhiteBalanceEnable() ? c.getWhiteBalancePercent() : -1;
+                case "zoom": return c.isZoomAbsoluteEnable() ? c.getZoomAbsolutePercent() : -1;
+            }
+        } catch (Throwable ignored) { }
+        return -1;
+    }
+
+    @Override public void ctlSet(String k, int pct) {
+        UsbDirect d = direct;
+        if (d != null) { d.ctlSet(k, pct); return; }
+        com.serenegiant.usb.UVCControl c = uvc();
+        if (c == null) return;
+        try {
+            switch (k) {
+                case "bright": c.setBrightnessPercent(pct); break;
+                case "contrast": c.setContrastPercent(pct); break;
+                case "sat": c.setSaturationPercent(pct); break;
+                case "sharp": c.setSharpnessPercent(pct); break;
+                case "wb": if (c.isWhiteBalanceAutoEnable()) c.setWhiteBalanceAuto(false); c.setWhiteBalancePercent(pct); break;
+                case "zoom": c.setZoomAbsolutePercent(pct); break;
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    @Override public void ctlAuto(String k) {
+        UsbDirect d = direct;
+        if (d != null) { d.ctlAuto(k); return; }
+        com.serenegiant.usb.UVCControl c = uvc();
+        if (c == null) return;
+        try {
+            switch (k) {
+                case "bright": c.resetBrightness(); break;
+                case "contrast": c.resetContrast(); break;
+                case "sat": c.resetSaturation(); break;
+                case "sharp": c.resetSharpness(); break;
+                case "wb": if (c.isWhiteBalanceAutoEnable()) c.setWhiteBalanceAuto(true); else c.resetWhiteBalance(); break;
+                case "zoom": c.resetZoomAbsolute(); break;
+            }
+        } catch (Throwable ignored) { }
+    }
     /** 직접 고른 해상도 (0 = 자동) 와 1초 장수 (0 = 자동). 고르면 다른 형식은 시도하지 않고 이것만 연다 */
     public volatile int fixW, fixH, fixFps;
     public void setFixed(int w, int h, int fps) { fixW = w; fixH = h; fixFps = fps; }
