@@ -39,11 +39,12 @@ import java.util.Locale;
  * 모드마다: 🎤 물어보기 · 주 기능 버튼 · 👀 자동으로 지켜보기 · 🔴 라이브 대화
  */
 public class AiCamActivity extends Activity {
-    // 디자인 시안: 밝은 회색 바탕 · 흰 카드 · 파란 포인트
-    static final int BG = 0xFFEEF2F7, CARD = 0xFFFFFFFF, CARD2 = 0xFFEEF2F7, LINE = 0xFFDDE2EA, ACC = 0xFF3A5BF0, ACC_LIGHT = 0xFFE8EDFF;
-    static final int TXT = 0xFF15171A, SUB = 0xFF5B616B, BODY = 0xFF444A53, GREEN = 0xFF1C8A55, RED = 0xFFC93A6E, BLUE = 0xFF2F6FD6, PURPLE = 0xFF6A4DE0;
-    static final int[] T_ORANGE = {0xFFFFE9DF, 0xFFD9531E}, T_PURPLE = {0xFFEEE9FF, 0xFF6A4DE0}, T_PINK = {0xFFFFE4EE, 0xFFC93A6E},
-            T_BLUE = {0xFFE3EAFF, 0xFF3A5BF0}, T_GREEN = {0xFFDDF5E8, 0xFF1C8A55}, T_TEAL = {0xFFDDF3F4, 0xFF0F7F86};
+    // 디자인: 쟁부리 AI 안경과 같은 검정 바탕 · 짙은 카드 · 금색 포인트
+    static final int BG = 0xFF0D0D0F, CARD = 0xFF1A1A1E, CARD2 = 0xFF26262C, LINE = 0xFF2C2C33, ACC = 0xFFF2B531, ACC_LIGHT = 0xFF2E2510;
+    static final int TXT = 0xFFF4F4F6, SUB = 0xFF9A9AA3, BODY = 0xFFC9C9D0, GREEN = 0xFF3ECF8E, RED = 0xFFFF6B6B, BLUE = 0xFF7FB0FF, PURPLE = 0xFFB18CFF;
+    static final int ON_ACC = 0xFF1A1300, ACC_PRESS = 0xFFC9931F, RIPPLE = 0x33FFFFFF;
+    static final int[] T_ORANGE = {0xFF33220F, 0xFFFFA24D}, T_PURPLE = {0xFF241C3A, 0xFFB18CFF}, T_PINK = {0xFF3A1E26, 0xFFFF7A9C},
+            T_BLUE = {0xFF16263A, 0xFF7FB0FF}, T_GREEN = {0xFF12261A, 0xFF3ECF8E}, T_TEAL = {0xFF10262E, 0xFF4FD1D9};
     static final String[] LEVELS = {"초등 저학년", "초등 고학년", "중학생", "고등학생", "성인"};
     static final String TAIL = "\n귀로 듣거나 화면으로 볼 말이니 마크다운·기호 없이 짧고 쉽게 한국어로.";
 
@@ -238,7 +239,7 @@ public class AiCamActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        getWindow().getDecorView().setSystemUiVisibility(0);
         defineModes();
         mode = modes.get(Math.min(prefs.getInt("mode", 0), modes.size() - 1));
         tts = new TextToSpeech(this, s -> { if (s == TextToSpeech.SUCCESS) { tts.setLanguage(Locale.KOREAN); ttsReady = true; ttsReadyFlag = true; } });
@@ -440,7 +441,7 @@ public class AiCamActivity extends Activity {
         col.addView(status, stp);
 
         FrameLayout pv = new FrameLayout(this);
-        pv.setBackground(round(0xFF15171A, 24));
+        pv.setBackground(round(0xFF000000, 24));
         pv.setClipToOutline(true);
         SurfaceView surf = new SurfaceView(this);
         previewView = surf;
@@ -568,9 +569,9 @@ public class AiCamActivity extends Activity {
         LinearLayout ac = card(col);
         LinearLayout ah = new LinearLayout(this);
         ah.setGravity(Gravity.CENTER_VERTICAL);
-        TextView badge = text("AI", 10, 0xFFFFFFFF, true);
+        TextView badge = text("AI", 10, ON_ACC, true);
         badge.setGravity(Gravity.CENTER);
-        badge.setBackground(round(ACC, 14));
+        badge.setBackground(accBg(14));
         ah.addView(badge, new LinearLayout.LayoutParams(dp(28), dp(28)));
         TextView at = text("AI 대답", 14, TXT, true);
         at.setPadding(dp(8), 0, 0, 0);
@@ -589,7 +590,7 @@ public class AiCamActivity extends Activity {
 
         // ---------------- AI 기능 ----------------
         LinearLayout ai = (LinearLayout) cpages[1].getChildAt(0);
-        header(ai, "AI 기능", "카메라로 보고 알려 줘요", false);
+        header(ai, "AI", "카메라로 보고 알려 줘요", false);
         LinearLayout dc = card(ai);
         LinearLayout dh = new LinearLayout(this);
         dh.setGravity(Gravity.CENTER_VERTICAL);
@@ -638,7 +639,7 @@ public class AiCamActivity extends Activity {
 
         // ---------------- 기록 ----------------
         LinearLayout rc = (LinearLayout) cpages[2].getChildAt(0);
-        header(rc, "기록", null, false);
+        header(rc, "앨범", null, false);
         recSeg = new Seg(rc, new String[]{"전체", "사진", "영상"}, i -> loadRecords(i));
         recGrid = new LinearLayout(this);
         recGrid.setOrientation(LinearLayout.VERTICAL);
@@ -655,7 +656,7 @@ public class AiCamActivity extends Activity {
 
         // ---------------- 설정 ----------------
         LinearLayout st = (LinearLayout) cpages[3].getChildAt(0);
-        header(st, "설정", null, false);
+        header(st, "내 정보", "설정 · 키 · 진행 기록", false);
         LinearLayout cc = card(st);
         cc.addView(text("연결 방식 · 카메라", 15, TXT, true));
         chips(cc, CAMS, 2, prefs.getInt("camSrc", 0), i -> { prefs.edit().putInt("camSrc", i).apply(); switchCam(i); });
@@ -821,9 +822,11 @@ public class AiCamActivity extends Activity {
         // ---------------- 아래 메뉴 ----------------
         cnav = new LinearLayout(this);
         cnav.setPadding(dp(6), dp(6), dp(6), dp(6));
-        cnav.setBackground(round(CARD, 34));
+        GradientDrawable navBg = round(0xFF18181C, 24);
+        navBg.setStroke(dp(1), 0xFF2A2A30);
+        cnav.setBackground(navBg);
         cnav.setElevation(dp(10));
-        String[] names = {"카메라", "AI 기능", "기록", "설정"};
+        String[] names = {"홈", "AI", "앨범", "내 정보"};
         String[] icons = {"camera", "sparkle", "folder", "gear"};
         for (int i = 0; i < 4; i++) {
             LinearLayout t = new LinearLayout(this);
@@ -861,7 +864,8 @@ public class AiCamActivity extends Activity {
         for (int k = 0; k < 4; k++) {
             cpages[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
             boolean on = k == i;
-            ctabs[k].setBackground(on ? round(ACC_LIGHT, 28) : null);
+            ctabs[k].setBackground(null);
+            ctabs[k].setAlpha(on ? 1f : 0.75f);
             ((android.widget.ImageView) ctabs[k].getChildAt(0)).setColorFilter(on ? ACC : SUB);
             TextView tx = (TextView) ctabs[k].getChildAt(1);
             tx.setTextColor(on ? ACC : SUB);
@@ -940,7 +944,7 @@ public class AiCamActivity extends Activity {
                 for (int k = 0; k < items.size(); k++) {
                     if (k % 3 == 0) { r = new LinearLayout(this); recGrid.addView(r, new LinearLayout.LayoutParams(-1, -2)); }
                     FrameLayout f = new FrameLayout(this);
-                    f.setBackground(round(0xFFD7DDE7, 16));
+                    f.setBackground(round(CARD2, 16));
                     f.setClipToOutline(true);
                     android.widget.ImageView iv = new android.widget.ImageView(this);
                     iv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
@@ -986,7 +990,7 @@ public class AiCamActivity extends Activity {
             boolean on = modes.get(i) == m;
             GradientDrawable g = round(on ? ACC_LIGHT : CARD, 20);
             if (on) g.setStroke(dp(2), ACC);
-            modeCards.get(i).setBackground(new RippleDrawable(ColorStateList.valueOf(0x1A3A5BF0), g, null));
+            modeCards.get(i).setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE), g, null));
         }
         modeIcon.removeAllViews();
         modeIcon.addView(iconBox(modeIconName(m), modeTone(m), 38, 20, 11), new FrameLayout.LayoutParams(-1, -1));
@@ -2295,7 +2299,7 @@ public class AiCamActivity extends Activity {
     static final int[] FPS_VAL = {0, 30, 20, 15};
 
     private CameraSource makeCam(int src) {
-        Cam.Listener l = (s, ok) -> runOnUiThread(() -> { status.setText(noEmoji(s)); status.setTextColor(ok ? GREEN : SUB); status.setBackground(round(ok ? 0xFFDDF5E8 : CARD, 16)); });
+        Cam.Listener l = (s, ok) -> runOnUiThread(() -> { status.setText(noEmoji(s)); status.setTextColor(ok ? GREEN : SUB); status.setBackground(round(ok ? 0xFF12261A : CARD, 16)); });
         CameraSource c = src == 0 ? new Cam(this, this::log, l) : src == 3 ? new PhoneCam(this, false, true, this::log, l) : new PhoneCam(this, src == 2, this::log, l);
         c.setQuality(prefs.getInt("quality", 0));
         if (c instanceof Cam) {
@@ -2613,7 +2617,13 @@ public class AiCamActivity extends Activity {
     private void toast(String s) { android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_SHORT).show(); }
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
     private GradientDrawable round(int color, int r) { GradientDrawable g = new GradientDrawable(); g.setColor(color); g.setCornerRadius(dp(r)); return g; }
-    private android.graphics.drawable.Drawable press(int color, int r) { return new RippleDrawable(ColorStateList.valueOf(0x1A3A5BF0), round(color, r), round(0xFFFFFFFF, r)); }
+    /** 금색 그라데이션 (쟁부리 AI 안경의 주 버튼) */
+    private GradientDrawable accBg(int r) {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFFFFD36B, ACC});
+        g.setCornerRadius(dp(r));
+        return g;
+    }
+    private android.graphics.drawable.Drawable press(int color, int r) { return new RippleDrawable(ColorStateList.valueOf(RIPPLE), round(color, r), round(0xFFFFFFFF, r)); }
 
     /** 글 앞의 이모지 떼기 (디자인: 이모지 대신 선 아이콘) */
     private static String noEmoji(String s) { return s == null ? null : s.replaceAll("^[^가-힣A-Za-z0-9\"'(\\[]+", "").trim(); }
@@ -2691,7 +2701,7 @@ public class AiCamActivity extends Activity {
         h.addView(tx, new LinearLayout.LayoutParams(0, -2, 1f));
         if (settingsBtn) {
             FrameLayout s = new FrameLayout(this);
-            s.setBackground(new RippleDrawable(ColorStateList.valueOf(ACC_LIGHT), round(CARD, 22), null));
+            s.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE), round(CARD, 22), null));
             s.setContentDescription("설정");
             s.addView(icon("gear", TXT, 20), new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
             s.setOnClickListener(v -> showCTab(3));
@@ -2705,7 +2715,7 @@ public class AiCamActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         t.setMinHeight(dp(36));
         t.setPadding(dp(12), dp(6), dp(12), dp(6));
-        t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x1A3A5BF0), round(bg, 18), null));
+        t.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE), round(bg, 18), null));
         return t;
     }
 
@@ -2716,14 +2726,14 @@ public class AiCamActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(4), dp(10), dp(4), dp(10));
         t.setMinimumHeight(dp(84));
-        t.setBackground(new RippleDrawable(ColorStateList.valueOf(primary ? 0xFF2A45C4 : ACC_LIGHT), round(primary ? ACC : CARD, 20), null));
+        t.setBackground(new RippleDrawable(ColorStateList.valueOf(primary ? ACC_PRESS : RIPPLE), primary ? accBg(20) : round(CARD, 20), null));
         if (primary) {
             FrameLayout b = new FrameLayout(this);
-            b.setBackground(round(0x33FFFFFF, 17));
-            b.addView(icon(ic, 0xFFFFFFFF, 19), new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
+            b.setBackground(round(0x26000000, 17));
+            b.addView(icon(ic, ON_ACC, 19), new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
             t.addView(b, new LinearLayout.LayoutParams(dp(34), dp(34)));
         } else t.addView(iconBox(ic, tone, 34, 19, 10), new LinearLayout.LayoutParams(dp(34), dp(34)));
-        TextView n = text(name, 12, primary ? 0xFFFFFFFF : TXT, true);
+        TextView n = text(name, 12, primary ? ON_ACC : TXT, true);
         n.setGravity(Gravity.CENTER);
         n.setMaxLines(2);
         n.setPadding(0, dp(6), 0, 0);
@@ -2742,7 +2752,7 @@ public class AiCamActivity extends Activity {
         t.setPadding(dp(12), 0, dp(14), 0);
         GradientDrawable cg = round(CARD, 20);
         cg.setStroke(dp(1), LINE);
-        t.setBackground(new RippleDrawable(ColorStateList.valueOf(ACC_LIGHT), cg, null));
+        t.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE), cg, null));
         int id = getResources().getIdentifier("ln_" + ic, "drawable", getPackageName());
         if (id != 0) {
             android.graphics.drawable.Drawable d = getDrawable(id).mutate();
@@ -2758,9 +2768,9 @@ public class AiCamActivity extends Activity {
     }
 
     private TextView primaryBtn(LinearLayout parent, String s) {
-        TextView t = text(s, 16, 0xFFFFFFFF, true);
+        TextView t = text(s, 16, ON_ACC, true);
         t.setGravity(Gravity.CENTER);
-        t.setBackground(new RippleDrawable(ColorStateList.valueOf(0xFF2A45C4), round(ACC, 26), null));
+        t.setBackground(new RippleDrawable(ColorStateList.valueOf(ACC_PRESS), accBg(26), null));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(52));
         lp.topMargin = dp(12);
         parent.addView(t, lp);
@@ -2771,16 +2781,16 @@ public class AiCamActivity extends Activity {
         LinearLayout t = new LinearLayout(this);
         t.setGravity(Gravity.CENTER_VERTICAL);
         t.setPadding(dp(18), dp(16), dp(18), dp(16));
-        t.setBackground(new RippleDrawable(ColorStateList.valueOf(0xFF2A45C4), round(ACC, 22), null));
+        t.setBackground(new RippleDrawable(ColorStateList.valueOf(ACC_PRESS), accBg(22), null));
         FrameLayout b = new FrameLayout(this);
-        b.setBackground(round(0x33FFFFFF, 19));
-        b.addView(icon(iconFor(emoji), 0xFFFFFFFF, 20), new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        b.setBackground(round(0x26000000, 19));
+        b.addView(icon(iconFor(emoji), ON_ACC, 20), new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
         t.addView(b, new LinearLayout.LayoutParams(dp(38), dp(38)));
         LinearLayout tx = new LinearLayout(this);
         tx.setOrientation(LinearLayout.VERTICAL);
         tx.setPadding(dp(14), 0, 0, 0);
-        tx.addView(text(title, 17, 0xFFFFFFFF, true));
-        tx.addView(text(sub, 12, 0xE6FFFFFF, false));
+        tx.addView(text(title, 17, ON_ACC, true));
+        tx.addView(text(sub, 12, 0xCC1A1300, false));
         t.addView(tx, new LinearLayout.LayoutParams(0, -2, 1f));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(10); lp.bottomMargin = dp(4);
@@ -2808,7 +2818,7 @@ public class AiCamActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         t.setMinHeight(dp(44));
         t.setPadding(dp(4), dp(10), dp(4), dp(10));
-        t.setBackground(new RippleDrawable(ColorStateList.valueOf(ACC_LIGHT), round(CARD2, 14), null));
+        t.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE), round(CARD2, 14), null));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
         lp.setMargins(dp(4), dp(4), dp(4), dp(4));
         row.addView(t, lp);
@@ -2817,7 +2827,7 @@ public class AiCamActivity extends Activity {
 
     private EditText edit(LinearLayout parent) {
         EditText e = new EditText(this);
-        e.setSingleLine(); e.setTextColor(TXT); e.setHintTextColor(0xFF8A909A); e.setTextSize(15);
+        e.setSingleLine(); e.setTextColor(TXT); e.setHintTextColor(0xFF5C6370); e.setTextSize(15);
         e.setPadding(dp(14), dp(12), dp(14), dp(12));
         e.setBackground(round(CARD2, 14));
         parent.addView(e, new LinearLayout.LayoutParams(-1, -2));
@@ -2826,8 +2836,8 @@ public class AiCamActivity extends Activity {
 
     private Switch blueSwitch() {
         Switch s = new Switch(this);
-        s.setThumbTintList(ColorStateList.valueOf(0xFFFFFFFF));
-        s.setTrackTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}}, new int[]{ACC, 0xFFC3C8D0}));
+        s.setThumbTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}}, new int[]{ACC, 0xFF8A8F99}));
+        s.setTrackTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}}, new int[]{0x88FFB020, 0xFF3A3F4A}));
         s.setTrackTintMode(android.graphics.PorterDuff.Mode.SRC);
         return s;
     }
@@ -2865,7 +2875,7 @@ public class AiCamActivity extends Activity {
         h.setGravity(Gravity.CENTER_VERTICAL);
         h.setMinimumHeight(dp(60));
         h.setPadding(dp(14), dp(10), dp(14), dp(10));
-        h.setBackground(new RippleDrawable(ColorStateList.valueOf(ACC_LIGHT), null, round(0xFFFFFFFF, 20)));
+        h.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE), null, round(0xFFFFFFFF, 20)));
         h.addView(iconBox(ic, tone, 36, 19, 11), new LinearLayout.LayoutParams(dp(36), dp(36)));
         LinearLayout tx = new LinearLayout(this);
         tx.setOrientation(LinearLayout.VERTICAL);
@@ -2918,10 +2928,10 @@ public class AiCamActivity extends Activity {
     }
 
     private void paint(TextView t, boolean on) {
-        GradientDrawable g = round(on ? TXT : CARD, 18);
-        if (!on) g.setStroke(dp(1), LINE);
+        GradientDrawable g = round(on ? 0x2EF2B531 : CARD, 18);
+        g.setStroke(dp(1), on ? ACC : LINE);
         t.setBackground(g);
-        t.setTextColor(on ? 0xFFFFFFFF : TXT);
+        t.setTextColor(on ? ACC : TXT);
     }
 
     /** 위쪽 탭 (회색 칸 안에서 선택한 칸만 흰색) */
@@ -2932,7 +2942,7 @@ public class AiCamActivity extends Activity {
             this.cb = cb;
             LinearLayout box = new LinearLayout(AiCamActivity.this);
             box.setPadding(dp(4), dp(4), dp(4), dp(4));
-            box.setBackground(round(0xFFE1E6EE, 14));
+            box.setBackground(round(CARD, 14));
             for (int i = 0; i < items.length; i++) {
                 TextView t = text(items[i], 14, SUB, false);
                 t.setGravity(Gravity.CENTER);
@@ -2948,8 +2958,8 @@ public class AiCamActivity extends Activity {
         void select(int i) {
             for (int k = 0; k < views.size(); k++) {
                 boolean on = k == i;
-                views.get(k).setBackground(on ? round(CARD, 12) : null);
-                views.get(k).setTextColor(on ? TXT : SUB);
+                views.get(k).setBackground(on ? round(0x2EF2B531, 12) : null);
+                views.get(k).setTextColor(on ? ACC : SUB);
                 views.get(k).setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             }
             cb.pick(i);
