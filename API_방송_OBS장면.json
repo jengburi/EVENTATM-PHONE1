@@ -1,0 +1,459 @@
+{
+ "name": "API 방송",
+ "current_scene": "API 설명",
+ "current_program_scene": "API 설명",
+ "scene_order": [
+  {
+   "name": "API 설명"
+  }
+ ],
+ "sources": [
+  {
+   "id": "scene",
+   "versioned_id": "scene",
+   "name": "API 설명",
+   "uuid": "b7c1fad1-d9df-41fb-9950-6971bf16381a",
+   "enabled": true,
+   "flags": 0,
+   "volume": 1.0,
+   "balance": 0.5,
+   "mixers": 0,
+   "sync": 0,
+   "monitoring_type": 0,
+   "muted": false,
+   "hotkeys": {},
+   "deinterlace_mode": 0,
+   "deinterlace_field_order": 0,
+   "push_to_mute": false,
+   "push_to_talk": false,
+   "prev_ver": 503382019,
+   "filters": [],
+   "private_settings": {},
+   "settings": {
+    "id_counter": 6,
+    "custom_size": false,
+    "items": [
+     {
+      "name": "배경",
+      "source_uuid": "bf64a282-e87a-43ba-b9d4-cfc74a3f4377",
+      "visible": true,
+      "locked": false,
+      "rot": 0.0,
+      "pos": {
+       "x": 0.0,
+       "y": 0.0
+      },
+      "scale": {
+       "x": 1.0,
+       "y": 1.0
+      },
+      "align": 5,
+      "bounds_type": 2,
+      "bounds_align": 0,
+      "bounds": {
+       "x": 1920.0,
+       "y": 1080.0
+      },
+      "crop_left": 0,
+      "crop_top": 0,
+      "crop_right": 0,
+      "crop_bottom": 0,
+      "id": 1,
+      "group_item_backup": false,
+      "scale_filter": "disable",
+      "blend_method": "default",
+      "blend_type": "normal",
+      "show_transition": {
+       "duration": 0
+      },
+      "hide_transition": {
+       "duration": 0
+      },
+      "private_settings": {}
+     },
+     {
+      "name": "슬라이드",
+      "source_uuid": "35cc66a6-9421-4f39-a0d8-bb6ff5f26610",
+      "visible": true,
+      "locked": false,
+      "rot": 0.0,
+      "pos": {
+       "x": 384.0,
+       "y": 0.0
+      },
+      "scale": {
+       "x": 1.0,
+       "y": 1.0
+      },
+      "align": 5,
+      "bounds_type": 2,
+      "bounds_align": 0,
+      "bounds": {
+       "x": 1536.0,
+       "y": 864.0
+      },
+      "crop_left": 0,
+      "crop_top": 0,
+      "crop_right": 0,
+      "crop_bottom": 0,
+      "id": 2,
+      "group_item_backup": false,
+      "scale_filter": "disable",
+      "blend_method": "default",
+      "blend_type": "normal",
+      "show_transition": {
+       "duration": 0
+      },
+      "hide_transition": {
+       "duration": 0
+      },
+      "private_settings": {}
+     },
+     {
+      "name": "제목",
+      "source_uuid": "b62acefc-17bf-4da4-ad6a-780f99759d4c",
+      "visible": true,
+      "locked": false,
+      "rot": 0.0,
+      "pos": {
+       "x": 384.0,
+       "y": 864.0
+      },
+      "scale": {
+       "x": 1.0,
+       "y": 1.0
+      },
+      "align": 5,
+      "bounds_type": 2,
+      "bounds_align": 0,
+      "bounds": {
+       "x": 1152.0,
+       "y": 216.0
+      },
+      "crop_left": 0,
+      "crop_top": 0,
+      "crop_right": 0,
+      "crop_bottom": 0,
+      "id": 3,
+      "group_item_backup": false,
+      "scale_filter": "disable",
+      "blend_method": "default",
+      "blend_type": "normal",
+      "show_transition": {
+       "duration": 0
+      },
+      "hide_transition": {
+       "duration": 0
+      },
+      "private_settings": {}
+     },
+     {
+      "name": "유튜브 채팅",
+      "source_uuid": "b6209d94-cb9e-456d-ab10-737c07705c98",
+      "visible": true,
+      "locked": false,
+      "rot": 0.0,
+      "pos": {
+       "x": 0.0,
+       "y": 360.0
+      },
+      "scale": {
+       "x": 1.0,
+       "y": 1.0
+      },
+      "align": 5,
+      "bounds_type": 2,
+      "bounds_align": 0,
+      "bounds": {
+       "x": 384.0,
+       "y": 720.0
+      },
+      "crop_left": 0,
+      "crop_top": 0,
+      "crop_right": 0,
+      "crop_bottom": 0,
+      "id": 4,
+      "group_item_backup": false,
+      "scale_filter": "disable",
+      "blend_method": "default",
+      "blend_type": "normal",
+      "show_transition": {
+       "duration": 0
+      },
+      "hide_transition": {
+       "duration": 0
+      },
+      "private_settings": {}
+     },
+     {
+      "name": "웹캠",
+      "source_uuid": "0e7099dd-a62c-439e-8599-a4218a4650d2",
+      "visible": true,
+      "locked": false,
+      "rot": 0.0,
+      "pos": {
+       "x": 1536.0,
+       "y": 864.0
+      },
+      "scale": {
+       "x": 1.0,
+       "y": 1.0
+      },
+      "align": 5,
+      "bounds_type": 2,
+      "bounds_align": 0,
+      "bounds": {
+       "x": 384.0,
+       "y": 216.0
+      },
+      "crop_left": 0,
+      "crop_top": 0,
+      "crop_right": 0,
+      "crop_bottom": 0,
+      "id": 5,
+      "group_item_backup": false,
+      "scale_filter": "disable",
+      "blend_method": "default",
+      "blend_type": "normal",
+      "show_transition": {
+       "duration": 0
+      },
+      "hide_transition": {
+       "duration": 0
+      },
+      "private_settings": {}
+     },
+     {
+      "name": "DJI 마이크",
+      "source_uuid": "13cb52a1-1316-4093-a394-2b8a08aa9e9f",
+      "visible": true,
+      "locked": false,
+      "rot": 0.0,
+      "pos": {
+       "x": 0.0,
+       "y": 0.0
+      },
+      "scale": {
+       "x": 1.0,
+       "y": 1.0
+      },
+      "align": 5,
+      "bounds_type": 0,
+      "bounds_align": 0,
+      "bounds": {
+       "x": 1.0,
+       "y": 1.0
+      },
+      "crop_left": 0,
+      "crop_top": 0,
+      "crop_right": 0,
+      "crop_bottom": 0,
+      "id": 6,
+      "group_item_backup": false,
+      "scale_filter": "disable",
+      "blend_method": "default",
+      "blend_type": "normal",
+      "show_transition": {
+       "duration": 0
+      },
+      "hide_transition": {
+       "duration": 0
+      },
+      "private_settings": {}
+     }
+    ]
+   }
+  },
+  {
+   "id": "color_source",
+   "versioned_id": "color_source_v3",
+   "name": "배경",
+   "settings": {
+    "color": 4282393387,
+    "width": 1920,
+    "height": 1080
+   },
+   "uuid": "bf64a282-e87a-43ba-b9d4-cfc74a3f4377",
+   "enabled": true,
+   "flags": 0,
+   "volume": 1.0,
+   "balance": 0.5,
+   "mixers": 0,
+   "sync": 0,
+   "monitoring_type": 0,
+   "muted": false,
+   "hotkeys": {},
+   "deinterlace_mode": 0,
+   "deinterlace_field_order": 0,
+   "push_to_mute": false,
+   "push_to_talk": false,
+   "prev_ver": 503382019,
+   "filters": [],
+   "private_settings": {}
+  },
+  {
+   "id": "slideshow",
+   "versioned_id": "slideshow",
+   "name": "슬라이드",
+   "settings": {
+    "files": [
+     {
+      "value": "C:/Users/user/Downloads/API슬라이드",
+      "selected": false,
+      "hidden": false
+     }
+    ],
+    "slide_mode": "mode_manual",
+    "loop": false,
+    "transition": "fade",
+    "use_custom_size": "1920x1080",
+    "playback_behavior": "always_play"
+   },
+   "uuid": "35cc66a6-9421-4f39-a0d8-bb6ff5f26610",
+   "enabled": true,
+   "flags": 0,
+   "volume": 1.0,
+   "balance": 0.5,
+   "mixers": 0,
+   "sync": 0,
+   "monitoring_type": 0,
+   "muted": false,
+   "hotkeys": {},
+   "deinterlace_mode": 0,
+   "deinterlace_field_order": 0,
+   "push_to_mute": false,
+   "push_to_talk": false,
+   "prev_ver": 503382019,
+   "filters": [],
+   "private_settings": {}
+  },
+  {
+   "id": "browser_source",
+   "versioned_id": "browser_source",
+   "name": "유튜브 채팅",
+   "settings": {
+    "url": "https://www.youtube.com/live_chat?is_popout=1&v=영상ID",
+    "width": 384,
+    "height": 720,
+    "css": "body, yt-live-chat-app, yt-live-chat-renderer, #item-scroller, #items { background: transparent !important; overflow: hidden !important; }\nyt-live-chat-header-renderer, #input-panel, #ticker, #panel-pages, yt-live-chat-restricted-participation-renderer { display: none !important; }\nyt-live-chat-text-message-renderer { font-size: 20px !important; background: rgba(43,35,64,.85) !important; border-radius: 12px; margin: 4px 0 !important; }\n#author-name { color: #FFD27A !important; } #message { color: #FFFFFF !important; }",
+    "reroute_audio": false,
+    "shutdown": false
+   },
+   "uuid": "b6209d94-cb9e-456d-ab10-737c07705c98",
+   "enabled": true,
+   "flags": 0,
+   "volume": 1.0,
+   "balance": 0.5,
+   "mixers": 0,
+   "sync": 0,
+   "monitoring_type": 0,
+   "muted": false,
+   "hotkeys": {},
+   "deinterlace_mode": 0,
+   "deinterlace_field_order": 0,
+   "push_to_mute": false,
+   "push_to_talk": false,
+   "prev_ver": 503382019,
+   "filters": [],
+   "private_settings": {}
+  },
+  {
+   "id": "dshow_input",
+   "versioned_id": "dshow_input",
+   "name": "웹캠",
+   "settings": {
+    "video_device_id": "",
+    "audio_output_mode": 0,
+    "deactivate_when_not_showing": false
+   },
+   "uuid": "0e7099dd-a62c-439e-8599-a4218a4650d2",
+   "enabled": true,
+   "flags": 0,
+   "volume": 1.0,
+   "balance": 0.5,
+   "mixers": 0,
+   "sync": 0,
+   "monitoring_type": 0,
+   "muted": false,
+   "hotkeys": {},
+   "deinterlace_mode": 0,
+   "deinterlace_field_order": 0,
+   "push_to_mute": false,
+   "push_to_talk": false,
+   "prev_ver": 503382019,
+   "filters": [],
+   "private_settings": {}
+  },
+  {
+   "id": "wasapi_input_capture",
+   "versioned_id": "wasapi_input_capture",
+   "name": "DJI 마이크",
+   "settings": {
+    "device_id": "default"
+   },
+   "uuid": "13cb52a1-1316-4093-a394-2b8a08aa9e9f",
+   "enabled": true,
+   "flags": 0,
+   "volume": 1.0,
+   "balance": 0.5,
+   "mixers": 255,
+   "sync": 0,
+   "monitoring_type": 0,
+   "muted": false,
+   "hotkeys": {},
+   "deinterlace_mode": 0,
+   "deinterlace_field_order": 0,
+   "push_to_mute": false,
+   "push_to_talk": false,
+   "prev_ver": 503382019,
+   "filters": [],
+   "private_settings": {}
+  },
+  {
+   "id": "text_gdiplus",
+   "versioned_id": "text_gdiplus_v3",
+   "name": "제목",
+   "settings": {
+    "text": "앱·API·키·모델, 식당으로 쉽게!",
+    "font": {
+     "face": "Malgun Gothic",
+     "size": 56,
+     "style": "Bold",
+     "flags": 1
+    },
+    "color": 4293523199,
+    "align": "center",
+    "valign": "center"
+   },
+   "uuid": "b62acefc-17bf-4da4-ad6a-780f99759d4c",
+   "enabled": true,
+   "flags": 0,
+   "volume": 1.0,
+   "balance": 0.5,
+   "mixers": 0,
+   "sync": 0,
+   "monitoring_type": 0,
+   "muted": false,
+   "hotkeys": {},
+   "deinterlace_mode": 0,
+   "deinterlace_field_order": 0,
+   "push_to_mute": false,
+   "push_to_talk": false,
+   "prev_ver": 503382019,
+   "filters": [],
+   "private_settings": {}
+  }
+ ],
+ "groups": [],
+ "quick_transitions": [],
+ "transitions": [],
+ "current_transition": "Fade",
+ "transition_duration": 300,
+ "preview_locked": false,
+ "scaling_enabled": false,
+ "scaling_level": 0,
+ "scaling_off_x": 0.0,
+ "scaling_off_y": 0.0,
+ "modules": {},
+ "version": 1
+}
